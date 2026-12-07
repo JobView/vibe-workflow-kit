@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 两层可组合深度垂直架构（`v1.4.0`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 两层可组合深度垂直架构（`v1.5.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -13,14 +13,14 @@
 vibe-workflow-kit/
 ├── bin/vibe               # 零依赖 Node ESM 本地 CLI（无需 npm install）
 ├── install.sh             # 一键全局软链安装/卸载脚本
-├── skills/                # 8 个跨 AI 工具通用主干 Skill
+├── skills/                # 9 个跨 AI 工具通用主干 Skill（含 workflow-scenario 多场景路由）
 ├── capabilities/          # 【第一层】分类治理的公共能力卡（支持平文件 & INDEX + references/ 深度专题包）
 │   ├── server/            # 服务端技术能力：database/(6 refs) / redis/(4 refs) / api-security / observability / async-mq
 │   ├── mobile/            # 移动端技术能力：ui-nav / network-offline / release-device
 │   ├── client/            # Web / 管理端 / 小程序技术能力：web-quality
 │   └── feature/           # 跨端业务功能能力预留区：payment / multi-tenant / file-oss / ai-llm / push-notify 等
 ├── domain-packs/          # 【第二层】9 套端专属垂直包（rules.md + patterns.md + verify-checklist.md + references/ 深度专题）
-└── templates/             # 根总宪章、跨工具 5 行指针、S/M/L 变更 7 件套模板
+└── templates/             # 根总宪章、跨工具 5 行指针、S/M/L 变更 7 件套 + 5 套场景专用模板 (scenarios/)
 ```
 
 > **为什么用“宏观红线 + 黄金微范例 (`patterns.md`)”而不是内嵌完整空脚手架工程？**
@@ -55,19 +55,23 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 
 ---
 
-## 日常开发口令速查表（记住这 8 句够用全年）
+## 日常开发口令速查表（二维场景 + 规模，覆盖全部日常活）
 
-| 场景 | 直接对任意 AI 说 |
-| :--- | :--- |
-| 任意新/老项目首次接入 | `用 vibe-bootstrap 接入 vibe 流程` |
-| S 级小改动（单端 ≤ 3 文件） | `按 S 级走：帮我改 XXX，先列文件白名单与验收点，改完跑本端校验贴 git diff --stat` |
-| M / L 级新需求或存量改造 | `按 workflow-grill 对齐需求：<一句话描述>` |
-| 跨 ≥ 2 端协作（冻契约与联调序） | `按 workflow-integrate 冻结契约、确认双窗口兼容并按 4 步联调推进` |
-| 拆任务并划改动边界 | `按 workflow-slice 拆垂直切片、列复用清单并划 Allowed Scope / Do-Not-Touch` |
-| 切 AI 工具 / 开新会话无缝续跑 | `按 workflow-handoff 刷新快照` / `继续处理 <change-id>` |
-| 同一报错连修 2 轮无进展 | `触发 workflow-debug-breaker 两轮熔断，先列三证据推导根因` |
-| L 级 / 高风险改动独立审查 | `按 workflow-audit 只读审计本次改动并定级，等我逐项确认后再修` |
-| 收口验收、归档活规格与复盘 | `按 workflow-close-retro 跑范围核验、填三段验收单并归档复盘` |
+| 场景 | `--type` | 直接对任意 AI 说 |
+| :--- | :---: | :--- |
+| 任意新/老项目首次接入 | - | `用 vibe-bootstrap 接入 vibe 流程` |
+| S 级小改动（单端 ≤ 3 文件） | `feat/S` | `按 S 级走：帮我改 XXX，先列文件白名单与验收点，改完跑本端校验贴 git diff --stat` |
+| M / L 级新需求或存量改造 | `feat` | `按 workflow-grill 对齐需求（含 Anti-Goals 与路线对比）：<一句话描述>` |
+| Bug 排查 / 测试失败 / 连修 2 轮无进展 | `fix` | `按 workflow-debug-breaker 排查：<现象/报错>（先查三证据与逆向溯源 + RED 测试）` |
+| 性能优化（慢 SQL / 接口 / 包体 / 帧率） | `perf` | `按 workflow-scenario 走 perf：先测 Before 基线再单变量实验（Keep/Discard）` |
+| 安全重构 / 消债（外部行为零变化） | `refactor` | `按 workflow-scenario 走 refactor：先锁特征测试安全网再走 Tidy First / Mikado` |
+| 线上紧急止血（先止血、后 24h 补债） | `hotfix` | `按 workflow-scenario 走 hotfix：先评估回滚再最小补丁，留 24h 补债单` |
+| 技术预研 / 方案选型（只探索不合生产） | `spike` | `按 workflow-scenario 走 spike：限定时间盒对比方案并归档沉淀到 adr/` |
+| 跨 ≥ 2 端协作（冻契约与联调序） | - | `按 workflow-integrate 冻结契约、确认双窗口兼容并按 4 步联调推进` |
+| 拆任务并划改动边界 | - | `按 workflow-slice 拆垂直切片、列 Review Focus 与 Allowed Scope / Do-Not-Touch` |
+| 切 AI 工具 / 开新会话无缝续跑 | - | `按 workflow-handoff 刷新快照` / `继续处理 <change-id>` |
+| L 级 / 高风险改动独立审查 | - | `按 workflow-audit 只读审计本次改动并定级，等我逐项确认后再修` |
+| 收口验收、消融简化、归档与复盘 | - | `按 workflow-close-retro 跑新鲜证据门禁、消融简化、填验收单并归档复盘` |
 
 ---
 
@@ -93,7 +97,12 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 vibe packs                                                              # 查看全部 9 套垂直端包与组合能力
 vibe caps [--category server|mobile|client|feature]                     # 按分类查看公共能力卡
 vibe doctor                                                             # 体检工作区结构、规则行预算与能力卡引用
-vibe new order-export --size M --domains backend,admin                  # 按 S/M/L 分级建变更包
+vibe new order-export --type feat --size M --domains backend,admin      # 按场景与分级建变更包（--type 默认 feat）
+vibe new null-token --type fix --domains backend                        # Bug 排错（rca.md + tasks.md + verify.md）
+vibe new slow-query --type perf --domains backend                       # 性能优化（benchmark.md + Karpathy Loop 日志）
+vibe new split-auth --type refactor --domains backend                   # 安全重构（refactor.md + Tidy First + Mikado）
+vibe new pay-timeout --type hotfix --domains backend                    # 线上止血快车道（incident.md + 24h 补债门禁）
+vibe new mq-choice --type spike --domains backend                       # 技术预研（spike.md → 归档自动生成 adr/）
 vibe status                                                             # 查看进行中变更、熔断计数与验收就绪度
 vibe context 20261207-order-export                                      # 输出最小上下文清单（含可用能力卡提示）
 vibe context 20261207-order-export --cap server/database,server/redis   # 按需挂载指定能力卡（也支持 --cap server 整类挂载）

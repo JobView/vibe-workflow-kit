@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -617,26 +617,60 @@ function resolveChangeDir(ws, changeId) {
   fail(`Change "${changeId}" not found in ${changesRoot}`);
 }
 
+const CHANGE_TYPES = {
+  feat: { defaultSize: 'M', scenarioFile: null, scenarioNote: null },
+  fix: { defaultSize: 'S', scenarioFile: 'rca.md', scenarioNote: '根因分析、边界溯源与 RED 复现测试（fix 必读）' },
+  perf: { defaultSize: 'M', scenarioFile: 'benchmark.md', scenarioNote: '单一标量基线与 Karpathy Loop 实验日志（perf 必读）' },
+  refactor: { defaultSize: 'M', scenarioFile: 'refactor.md', scenarioNote: 'Tidy First 零行为变更契约、特征测试与 Mikado 树（refactor 必读）' },
+  hotfix: { defaultSize: 'S', scenarioFile: 'incident.md', scenarioNote: '事故定级、止血快车道与 24h 补债门禁（hotfix 必读）' },
+  spike: { defaultSize: 'S', scenarioFile: 'spike.md', scenarioNote: '只探索不合生产：时间盒、方案对比与 ADR 结论（spike 必读）' },
+};
+
 function parseChangeMetadata(changeDir) {
   const tasksPath = path.join(changeDir, 'tasks.md');
   const proposalPath = path.join(changeDir, 'proposal.md');
-  const text = fs.existsSync(tasksPath)
-    ? fs.readFileSync(tasksPath, 'utf8')
-    : fs.existsSync(proposalPath)
-      ? fs.readFileSync(proposalPath, 'utf8')
-      : '';
+  const candidateFiles = ['tasks.md', 'proposal.md', 'rca.md', 'benchmark.md', 'refactor.md', 'incident.md', 'spike.md'];
+  const existingTexts = [];
+  for (const fname of candidateFiles) {
+    const p = path.join(changeDir, fname);
+    if (fs.existsSync(p)) existingTexts.push({ fname, text: fs.readFileSync(p, 'utf8') });
+  }
+  const combinedText = existingTexts.map((e) => e.text).join('\n');
 
-  const sizeMatch = text.match(/\*\*(?:Size|分级)\*\*:\s*`?([SML])`?/i);
-  const domainsMatch = text.match(/\*\*(?:Domains|涉及端)\*\*:\s*`?([^`\n]+)`?/i);
-  const size = sizeMatch ? sizeMatch[1].toUpperCase() : '?';
+  const typeMatch =
+    combinedText.match(/\*\*Type\*\*:\s*`?([a-z]+)`?/i) ||
+    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:\s*`?([a-z]+)`?\s*\/\s*`?([SML])`?/i);
+  let type = typeMatch ? typeMatch[1].toLowerCase() : null;
+  if (!type || !CHANGE_TYPES[type]) {
+    if (fs.existsSync(path.join(changeDir, 'spike.md'))) type = 'spike';
+    else if (fs.existsSync(path.join(changeDir, 'incident.md'))) type = 'hotfix';
+    else if (fs.existsSync(path.join(changeDir, 'benchmark.md'))) type = 'perf';
+    else if (fs.existsSync(path.join(changeDir, 'refactor.md'))) type = 'refactor';
+    else if (fs.existsSync(path.join(changeDir, 'rca.md'))) type = 'fix';
+    else type = 'feat';
+  }
+
+  const sizeMatch =
+    combinedText.match(/\*\*(?:Size|分级)\*\*:\s*`?([SML])`?/i) ||
+    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:\s*`?[a-z]+`?\s*\/\s*`?([SML])`?/i);
+  const domainsMatch = combinedText.match(/\*\*(?:Domains|涉及端)\*\*:\s*`?([^`\n]+)`?/i);
+  const titleMatch = combinedText.match(/^#\s+[^:\n]+:\s*(.+)$/m);
+  const size = sizeMatch ? sizeMatch[1].toUpperCase() : CHANGE_TYPES[type].defaultSize;
   const domains = domainsMatch
     ? domainsMatch[1]
         .split(/[,，\s]+/)
         .map((s) => s.trim())
         .filter(Boolean)
     : [];
+  const title = titleMatch ? titleMatch[1].trim() : path.basename(changeDir);
 
-  return { size, domains, tasksText: fs.existsSync(tasksPath) ? fs.readFileSync(tasksPath, 'utf8') : '' };
+  return {
+    type,
+    size,
+    domains,
+    title,
+    tasksText: fs.existsSync(tasksPath) ? fs.readFileSync(tasksPath, 'utf8') : '',
+  };
 }
 
 function extractMarkdownSectionBullets(mdText, headingRegex) {
@@ -746,7 +780,8 @@ ${c('cyan', 'Usage:')}
   vibe init [target-dir] --auto [options]              自动探测目录技术栈并初始化控制面
   vibe init [target-dir] --domains <spec> [options]    手动指定端映射并初始化控制面
   vibe doctor                                          体检工作区健康度与文档行预算
-  vibe new <slug> --size <S|M|L> --domains <d1,d2>     按分级创建变更包并自动装配范围与校验命令
+  vibe new <slug> [--type feat|fix|perf|refactor|hotfix|spike] [--size S|M|L] --domains <d1,d2>
+                                                       按场景与分级创建变更包并自动装配范围与校验命令
   vibe status                                          查看所有进行中变更的切片进度与验收状态
   vibe context <change-id> [options]                   生成跨 AI 工具最小上下文清单 (--domain / --cap / --patterns / --refs)
   vibe diff-check <change-id> [--base <ref>]           核验改动边界/禁改区/高危路径/密钥防泄漏/Lint防篡改
@@ -1057,9 +1092,9 @@ function cmdDoctor(flags) {
     ok(`Active changes count: ${active.length}`);
     for (const ch of active) {
       const chDir = path.join(changesDir, ch.name);
-      const { size } = parseChangeMetadata(chDir);
-      if ((size === 'M' || size === 'L') && !fs.existsSync(path.join(chDir, 'handoff.md'))) {
-        warn(`Active ${size}-size change "${ch.name}" is missing handoff.md`);
+      const { type, size } = parseChangeMetadata(chDir);
+      if (type !== 'spike' && type !== 'hotfix' && (size === 'M' || size === 'L') && !fs.existsSync(path.join(chDir, 'handoff.md'))) {
+        warn(`Active ${type}/${size} change "${ch.name}" is missing handoff.md`);
       }
     }
   }
@@ -1071,13 +1106,21 @@ function cmdDoctor(flags) {
 function cmdNew(positional, flags) {
   const ws = locateWorkspace(flags);
   const rawSlug = positional[0];
-  if (!rawSlug) fail('Usage: vibe new <slug> --size <S|M|L> --domains <d1,d2> [--title "..."]');
+  if (!rawSlug) {
+    fail('Usage: vibe new <slug> [--type feat|fix|perf|refactor|hotfix|spike] [--size S|M|L] --domains <d1,d2> [--title "..."]');
+  }
 
   const slug = rawSlug
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  const size = String(flags.size || 'M').toUpperCase();
+
+  const type = String(flags.type || 'feat').toLowerCase();
+  if (!CHANGE_TYPES[type]) {
+    fail(`Invalid --type "${type}". Must be one of: ${Object.keys(CHANGE_TYPES).join(', ')}.`);
+  }
+
+  const size = String(flags.size || CHANGE_TYPES[type].defaultSize).toUpperCase();
   if (!['S', 'M', 'L'].includes(size)) fail(`Invalid --size "${size}". Must be S, M, or L.`);
 
   const requestedDomains = flags.domains
@@ -1102,7 +1145,8 @@ function cmdNew(positional, flags) {
   const title = flags.title || slug;
   const capability = flags.cap || slug;
   const domainsStr = requestedDomains.join(', ');
-  const needsContract = size === 'L' || (size === 'M' && requestedDomains.length >= 2);
+  const needsContract =
+    (type === 'feat' || type === 'fix') && (size === 'L' || (size === 'M' && requestedDomains.length >= 2));
 
   const allowedScopeLines = requestedDomains
     .map((d) => {
@@ -1124,6 +1168,7 @@ function cmdNew(positional, flags) {
     CHANGE_ID: changeId,
     TITLE: title,
     DATE: todayStr(),
+    TYPE: type,
     SIZE: size,
     DOMAINS: domainsStr,
     CAPABILITY: capability,
@@ -1133,32 +1178,46 @@ function cmdNew(positional, flags) {
   };
 
   const created = [];
-  const createFromTpl = (tpl, destRel) => {
+  const createFromTpl = (tplRel, destRel) => {
     const dest = path.join(changeDir, destRel);
-    writeTextFile(dest, renderTemplate(readTemplate(`change/${tpl}`), vars), { force: true });
+    writeTextFile(dest, renderTemplate(readTemplate(tplRel), vars), { force: true });
     created.push(destRel);
   };
 
-  if (size === 'S') {
-    createFromTpl('tasks.md', 'tasks.md');
-    createFromTpl('verify.md', 'verify.md');
-  } else if (size === 'M') {
-    createFromTpl('proposal.md', 'proposal.md');
-    if (needsContract) createFromTpl('contract.md', 'contract.md');
-    createFromTpl('tasks.md', 'tasks.md');
-    createFromTpl('handoff.md', 'handoff.md');
-    createFromTpl('verify.md', 'verify.md');
-  } else {
-    createFromTpl('proposal.md', 'proposal.md');
-    createFromTpl('contract.md', 'contract.md');
-    createFromTpl('design.md', 'design.md');
-    createFromTpl('delta-spec.md', path.join('specs', capability, 'spec.md'));
-    createFromTpl('tasks.md', 'tasks.md');
-    createFromTpl('handoff.md', 'handoff.md');
-    createFromTpl('verify.md', 'verify.md');
+  if (type === 'feat') {
+    if (size === 'S') {
+      createFromTpl('change/tasks.md', 'tasks.md');
+      createFromTpl('change/verify.md', 'verify.md');
+    } else if (size === 'M') {
+      createFromTpl('change/proposal.md', 'proposal.md');
+      if (needsContract) createFromTpl('change/contract.md', 'contract.md');
+      createFromTpl('change/tasks.md', 'tasks.md');
+      createFromTpl('change/handoff.md', 'handoff.md');
+      createFromTpl('change/verify.md', 'verify.md');
+    } else {
+      createFromTpl('change/proposal.md', 'proposal.md');
+      createFromTpl('change/contract.md', 'contract.md');
+      createFromTpl('change/design.md', 'design.md');
+      createFromTpl('change/delta-spec.md', path.join('specs', capability, 'spec.md'));
+      createFromTpl('change/tasks.md', 'tasks.md');
+      createFromTpl('change/handoff.md', 'handoff.md');
+      createFromTpl('change/verify.md', 'verify.md');
+    }
+  } else if (type === 'fix' || type === 'perf' || type === 'refactor') {
+    const sf = CHANGE_TYPES[type].scenarioFile;
+    createFromTpl(`scenarios/${sf}`, sf);
+    if (needsContract) createFromTpl('change/contract.md', 'contract.md');
+    createFromTpl('change/tasks.md', 'tasks.md');
+    if (size === 'M' || size === 'L') createFromTpl('change/handoff.md', 'handoff.md');
+    createFromTpl('change/verify.md', 'verify.md');
+  } else if (type === 'hotfix') {
+    createFromTpl('scenarios/incident.md', 'incident.md');
+    createFromTpl('change/verify.md', 'verify.md');
+  } else if (type === 'spike') {
+    createFromTpl('scenarios/spike.md', 'spike.md');
   }
 
-  console.log(`${c('green', 'Created Change:')} ${c('bold', changeId)} (Size: ${size}, Domains: ${domainsStr})`);
+  console.log(`${c('green', 'Created Change:')} ${c('bold', changeId)} (Type: ${type}, Size: ${size}, Domains: ${domainsStr})`);
   console.log(`  Path:  ${changeDir}`);
   console.log(`  Files: ${created.join(', ')}`);
   console.log(`\nNext: run ${c('cyan', `vibe context ${changeId}`)} when starting or switching AI tools.`);
@@ -1177,14 +1236,14 @@ function cmdStatus(flags) {
     .sort((a, b) => a.name.localeCompare(b.name));
 
   if (active.length === 0) {
-    console.log(c('dim', 'No active changes. Run `vibe new <slug> --size M --domains ...` to start one.'));
+    console.log(c('dim', 'No active changes. Run `vibe new <slug> --type feat --size M --domains ...` to start one.'));
     return;
   }
 
   console.log(c('bold', `Active Changes (${active.length}):\n`));
   for (const entry of active) {
     const chDir = path.join(changesRoot, entry.name);
-    const { size, domains, tasksText } = parseChangeMetadata(chDir);
+    const { type, size, domains, tasksText } = parseChangeMetadata(chDir);
     const { done, total } = countTasks(tasksText);
     const handoffPath = path.join(chDir, 'handoff.md');
     let stage = '-';
@@ -1196,26 +1255,54 @@ function cmdStatus(flags) {
       if (sm) stage = sm[1].trim();
       if (bm) breaker = bm[1].trim();
     }
-    const verifyPath = path.join(chDir, 'verify.md');
-    const verifyTodos = fs.existsSync(verifyPath)
-      ? (fs.readFileSync(verifyPath, 'utf8').match(/<!--\s*TODO/g) || []).length
-      : -1;
-    const verifyStatus =
-      verifyTodos === -1
-        ? c('red', 'missing')
-        : verifyTodos === 0
-          ? c('green', 'READY')
-          : c('yellow', `${verifyTodos} TODO`);
 
-    console.log(`  ${c('cyan', entry.name)}  [${size}]  domains: ${domains.join(',') || '-'}`);
-    console.log(`    tasks: ${done}/${total}  |  stage: ${stage}  |  breaker: ${breaker}  |  verify: ${verifyStatus}`);
+    const metaSegments = [];
+    if (type === 'spike') {
+      const spikePath = path.join(chDir, 'spike.md');
+      const todos = fs.existsSync(spikePath) ? (fs.readFileSync(spikePath, 'utf8').match(/<!--\s*TODO/g) || []).length : -1;
+      const st = todos === -1 ? c('red', 'missing') : todos === 0 ? c('green', 'READY -> ADR') : c('yellow', `${todos} TODO`);
+      metaSegments.push(`spike: ${st}`);
+    } else {
+      if (total > 0) metaSegments.push(`tasks: ${done}/${total}`);
+      if (type === 'hotfix') {
+        const incPath = path.join(chDir, 'incident.md');
+        if (fs.existsSync(incPath)) {
+          const incText = fs.readFileSync(incPath, 'utf8');
+          const debt = countTasks(incText);
+          metaSegments.push(`24h-debt: ${debt.done}/${debt.total}`);
+        }
+      } else if (CHANGE_TYPES[type]?.scenarioFile) {
+        const sf = CHANGE_TYPES[type].scenarioFile;
+        const sfPath = path.join(chDir, sf);
+        if (fs.existsSync(sfPath)) {
+          const sfTodos = (fs.readFileSync(sfPath, 'utf8').match(/<!--\s*TODO/g) || []).length;
+          metaSegments.push(`${sf.replace('.md', '')}: ${sfTodos === 0 ? c('green', 'READY') : c('yellow', `${sfTodos} TODO`)}`);
+        }
+      }
+      if (stage !== '-') metaSegments.push(`stage: ${stage}`);
+      if (breaker !== '-') metaSegments.push(`breaker: ${breaker}`);
+      const verifyPath = path.join(chDir, 'verify.md');
+      const verifyTodos = fs.existsSync(verifyPath)
+        ? (fs.readFileSync(verifyPath, 'utf8').match(/<!--\s*TODO/g) || []).length
+        : -1;
+      const verifyStatus =
+        verifyTodos === -1
+          ? c('red', 'missing')
+          : verifyTodos === 0
+            ? c('green', 'READY')
+            : c('yellow', `${verifyTodos} TODO`);
+      metaSegments.push(`verify: ${verifyStatus}`);
+    }
+
+    console.log(`  ${c('cyan', entry.name)}  [${type}/${size}]  domains: ${domains.join(',') || '-'}`);
+    console.log(`    ${metaSegments.join('  |  ')}`);
   }
 }
 
 function cmdContext(positional, flags) {
   const ws = locateWorkspace(flags);
   const { id, dir } = resolveChangeDir(ws, positional[0]);
-  const { size, domains } = parseChangeMetadata(dir);
+  const { type, size, domains } = parseChangeMetadata(dir);
   const targetDomains = flags.domain
     ? String(flags.domain)
         .split(',')
@@ -1230,10 +1317,13 @@ function cmdContext(positional, flags) {
   };
 
   pushIfExists(path.resolve(ws.projectRoot, ws.config.root_agents_path || 'AGENTS.md'), '根总宪章与路由表');
-  pushIfExists(path.join(dir, 'handoff.md'), '优先读取：当前进度、卡点与已尝试失败路径');
-  pushIfExists(path.join(dir, 'tasks.md'), '垂直切片任务、Allowed Scope 与 Do-Not-Touch');
+  pushIfExists(path.join(dir, 'handoff.md'), '优先读取：当前进度、裁决账本、卡点与已尝试失败路径');
+  if (CHANGE_TYPES[type]?.scenarioFile) {
+    pushIfExists(path.join(dir, CHANGE_TYPES[type].scenarioFile), CHANGE_TYPES[type].scenarioNote);
+  }
+  pushIfExists(path.join(dir, 'tasks.md'), '垂直切片任务、Review Focus、Allowed Scope 与 Do-Not-Touch');
   pushIfExists(path.join(dir, 'contract.md'), '跨端冻结契约（接口/字段真相源）');
-  pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC) 与 Non-Goals');
+  pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC)、Non-Goals 与 Anti-Goals');
   pushIfExists(path.join(dir, 'design.md'), '复用清单与公共模块影响面');
 
   const capIndex = getAvailableCapabilities();
@@ -1316,7 +1406,7 @@ function cmdContext(positional, flags) {
     }
   }
 
-  console.log(c('bold', `Context Manifest for ${id} (Size: ${size}, Domains: ${targetDomains.join(', ')})`));
+  console.log(c('bold', `Context Manifest for ${id} (Type: ${type}, Size: ${size}, Domains: ${targetDomains.join(', ')})`));
   console.log(c('dim', '严格按以下最小文件清单加载上下文，严禁顺手加载无关端规则：\n'));
   readOrder.forEach((item, idx) => {
     console.log(`  ${idx + 1}. ${c('cyan', item.file)}  ${c('dim', `— ${item.note}`)}`);
@@ -1333,9 +1423,16 @@ function cmdContext(positional, flags) {
     console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap server/database,server/redis [--patterns] [--refs]`)}`);
   }
 
+  const extraRule =
+    type === 'spike'
+      ? '本任务为技术预研（spike），严禁修改生产业务代码，产出结论后归档入 adr/。'
+      : type === 'hotfix'
+        ? '本任务为线上止血（hotfix），仅允许最小止血补丁，严禁顺手重构，并在 24h 内结清 incident.md 三项补债。'
+        : '严格遵守 tasks.md 的 Allowed Scope 与 Do-Not-Touch，压缩后以账本与 git log 为准。';
+
   console.log(`\n${c('bold', '跨 AI 工具一键接力口令（复制到任意工具即可继续）：')}`);
   console.log(
-    `  继续处理变更 ${id}。请严格按顺序只阅读上述清单文件（先看 handoff.md 里的失败路径与下一步起点），禁止加载无关端规则，严格遵守 tasks.md 的 Allowed Scope 与 Do-Not-Touch。`
+    `  继续处理 [${type}] 变更 ${id}。请严格按顺序只阅读上述清单文件，禁止加载无关端规则；${extraRule}`
   );
 }
 
@@ -1389,11 +1486,18 @@ function scanFileForSecrets(absPath) {
 function cmdDiffCheck(positional, flags) {
   const ws = locateWorkspace(flags);
   const { id, dir } = resolveChangeDir(ws, positional[0]);
-  const { domains, tasksText } = parseChangeMetadata(dir);
-  if (!tasksText) fail(`Missing tasks.md in ${dir}`);
+  const { type, domains, tasksText } = parseChangeMetadata(dir);
+  if (!tasksText && type !== 'hotfix' && type !== 'spike') fail(`Missing tasks.md in ${dir}`);
 
-  const allowed = extractMarkdownSectionBullets(tasksText, /^##\s+Allowed Scope/i);
-  const doNotTouch = extractMarkdownSectionBullets(tasksText, /^##\s+Do-Not-Touch/i);
+  const allowed = tasksText
+    ? extractMarkdownSectionBullets(tasksText, /^##\s+Allowed Scope/i)
+    : type === 'hotfix'
+      ? domains
+          .map((d) => ws.domains[d]?.path)
+          .filter(Boolean)
+          .map((p) => (p.endsWith('/') ? p : `${p}/`))
+      : [];
+  const doNotTouch = tasksText ? extractMarkdownSectionBullets(tasksText, /^##\s+Do-Not-Touch/i) : [];
   const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
 
   const highRiskPatterns = [];
@@ -1424,6 +1528,11 @@ function cmdDiffCheck(positional, flags) {
       secretHits.push({ file, line: s.line, label: s.label });
     }
 
+    if (type === 'spike') {
+      outOfScope.push(file);
+      continue;
+    }
+
     const baseName = path.basename(file);
     if (LINTER_CONFIG_BASENAMES.includes(baseName)) {
       const explicitlyAllowed = allowed.some((pat) => pat.endsWith(baseName) || pat === file);
@@ -1449,8 +1558,8 @@ function cmdDiffCheck(positional, flags) {
     }
   }
 
-  console.log(c('bold', `Diff Boundary & Guardrail Check — ${id}`));
-  console.log(`  Allowed Scope: ${allowed.join(', ') || '(unrestricted)'}`);
+  console.log(c('bold', `Diff Boundary & Guardrail Check — ${id} [${type}]`));
+  console.log(`  Allowed Scope: ${type === 'spike' ? '(NONE — spike is explore-only, no prod edits!)' : allowed.join(', ') || '(unrestricted)'}`);
   console.log(`  Do-Not-Touch:  ${doNotTouch.join(', ') || '(none)'}`);
   console.log(`  Modified business files scanned: ${businessModified.length}\n`);
 
@@ -1463,7 +1572,11 @@ function cmdDiffCheck(positional, flags) {
     for (const v of violations) console.log(`    - ${v.file}  (matched: ${v.pattern})`);
   }
   if (outOfScope.length > 0) {
-    console.log(c('red', `  [FAIL] Out of Allowed Scope (${outOfScope.length}):`));
+    const label =
+      type === 'spike'
+        ? `Spike Explore-Only Violation — Production Files Modified (${outOfScope.length})`
+        : `Out of Allowed Scope (${outOfScope.length})`;
+    console.log(c('red', `  [FAIL] ${label}:`));
     for (const f of outOfScope) console.log(`    - ${f}`);
   }
   if (linterTamperHits.length > 0) {
@@ -1541,10 +1654,13 @@ function cmdVerify(positional, flags) {
 function cmdArchive(positional, flags) {
   const ws = locateWorkspace(flags);
   const { id, dir } = resolveChangeDir(ws, positional[0]);
+  const { type, domains, title } = parseChangeMetadata(dir);
   const force = Boolean(flags.force);
 
   const tasksPath = path.join(dir, 'tasks.md');
   const verifyPath = path.join(dir, 'verify.md');
+  const scenarioFile = CHANGE_TYPES[type]?.scenarioFile || null;
+  const scenarioPath = scenarioFile ? path.join(dir, scenarioFile) : null;
 
   if (!force) {
     if (fs.existsSync(tasksPath)) {
@@ -1553,13 +1669,64 @@ function cmdArchive(positional, flags) {
         fail(`Archive blocked: tasks.md has ${total - done} unchecked task(s) (${done}/${total}). Complete them or pass --force.`);
       }
     }
-    if (!fs.existsSync(verifyPath)) {
-      fail(`Archive blocked: missing verify.md. Complete verification report or pass --force.`);
+
+    if (type === 'spike') {
+      if (!scenarioPath || !fs.existsSync(scenarioPath)) {
+        fail(`Archive blocked: spike change missing spike.md (or pass --force).`);
+      }
+      const spikeTodos = (fs.readFileSync(scenarioPath, 'utf8').match(/<!--\s*TODO/g) || []).length;
+      if (spikeTodos > 0) {
+        fail(`Archive blocked: spike.md still contains ${spikeTodos} unfilled <!-- TODO --> placeholder(s). Record decision & rejected options or pass --force.`);
+      }
+    } else {
+      if (!fs.existsSync(verifyPath)) {
+        fail(`Archive blocked: missing verify.md. Complete verification report or pass --force.`);
+      }
+      const verifyText = fs.readFileSync(verifyPath, 'utf8');
+      const todos = (verifyText.match(/<!--\s*TODO/g) || []).length;
+      if (todos > 0) {
+        fail(`Archive blocked: verify.md still contains ${todos} unfilled <!-- TODO --> placeholder(s). Fill real evidence or pass --force.`);
+      }
+
+      if (scenarioPath && fs.existsSync(scenarioPath)) {
+        const sText = fs.readFileSync(scenarioPath, 'utf8');
+        const sTodos = (sText.match(/<!--\s*TODO/g) || []).length;
+        if (sTodos > 0) {
+          fail(`Archive blocked: ${scenarioFile} still contains ${sTodos} unfilled <!-- TODO --> placeholder(s). Complete it or pass --force.`);
+        }
+        if (type === 'hotfix') {
+          const debt = countTasks(sText);
+          if (debt.total > 0 && debt.done < debt.total) {
+            fail(`Archive blocked: hotfix 24h debt incomplete (${debt.done}/${debt.total} checked in incident.md). Finish regression test, postmortem & rule feedback or pass --force.`);
+          }
+        }
+      }
     }
-    const verifyText = fs.readFileSync(verifyPath, 'utf8');
-    const todos = (verifyText.match(/<!--\s*TODO/g) || []).length;
-    if (todos > 0) {
-      fail(`Archive blocked: verify.md still contains ${todos} unfilled <!-- TODO --> placeholder(s). Fill real evidence or pass --force.`);
+  }
+
+  let generatedAdr = null;
+  if (type === 'spike' && scenarioPath && fs.existsSync(scenarioPath)) {
+    const adrDir = path.join(ws.workspaceDir, 'adr');
+    ensureDir(adrDir);
+    const adrFilename = `ADR-${id}.md`;
+    const adrDest = path.join(adrDir, adrFilename);
+    if (!fs.existsSync(adrDest)) {
+      const spikeBody = fs.readFileSync(scenarioPath, 'utf8').trim();
+      const adrContent = [
+        `# ADR-${id}: ${title}`,
+        '',
+        `- **日期**：${todayStr()}`,
+        `- **状态**：Accepted（由 Spike \`${id}\` 归档生成）`,
+        `- **涉及端**：${domains.join(', ') || '-'}`,
+        `- **来源预研单**：\`changes/archive/${id}/spike.md\``,
+        '',
+        '---',
+        '',
+        spikeBody,
+        '',
+      ].join('\n');
+      fs.writeFileSync(adrDest, adrContent, 'utf8');
+      generatedAdr = `adr/${adrFilename}`;
     }
   }
 
@@ -1607,11 +1774,16 @@ function cmdArchive(positional, flags) {
   if (fs.existsSync(archiveDest)) fail(`Archive target already exists: ${archiveDest}`);
   fs.renameSync(dir, archiveDest);
 
-  console.log(`${c('green', 'Archived Change:')} ${c('bold', id)}`);
+  console.log(`${c('green', 'Archived Change:')} ${c('bold', id)} [${type}]`);
   console.log(`  Moved to: ${archiveDest}`);
+  if (generatedAdr) console.log(`  Generated ADR: ${generatedAdr}`);
   if (mergedSpecs.length) console.log(`  Merged Specs: ${mergedSpecs.join(', ')}`);
   if (archivedContract) console.log(`  Contract Snapshot: ${archivedContract}`);
-  console.log(`\nNext (5-min Retro): 如本次有踩坑教训，提炼 1 条原子规则反哺至对应端 rules.md 并运行 \`vibe doctor\`。`);
+  if (type === 'spike') {
+    console.log(`\nNext: 审阅 \`${generatedAdr || `adr/ADR-${id}.md`}\`；若拍板落地，执行 \`vibe new <slug> --type feat --size M --domains ...\` 开启正式实现。`);
+  } else {
+    console.log(`\nNext (5-min Retro): 如本次有踩坑教训，提炼 1 条原子规则反哺至对应端 rules.md 并运行 \`vibe doctor\`。`);
+  }
 }
 
 function cmdExport(positional, flags) {
