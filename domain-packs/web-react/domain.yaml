@@ -1,0 +1,13 @@
+id: "web-react"
+name: "React / Next.js 前端 (TypeScript)"
+category: "frontend"
+default_stack: "React 18/19 + Next.js/Vite + TypeScript + Tailwind/CSS Modules + Zustand/TanStack Query"
+verify_commands:
+  - "npx tsc --noEmit"
+  - "npm run build"
+high_risk_patterns:
+  - "middleware.ts"
+  - "src/auth/"
+  - "src/lib/api"
+  - "next.config"
+  - "package.json"

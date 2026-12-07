@@ -1,0 +1,14 @@
+id: "mobile-flutter"
+name: "Flutter 移动端 (Dart)"
+category: "mobile"
+default_stack: "Flutter + Dart + GetX/Riverpod/BLoC + Dio"
+verify_commands:
+  - "flutter analyze"
+  - "flutter test"
+high_risk_patterns:
+  - "pubspec.yaml"
+  - "android/app/src/main/AndroidManifest.xml"
+  - "ios/Runner/Info.plist"
+  - "routes/"
+  - "network/"
+  - "auth/"

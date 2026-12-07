@@ -1,0 +1,11 @@
+# Vibe Workflow Workspace Config
+# 由 .vibe/kit/bin/vibe 解析，保持简洁键值结构
+
+project_name: "{{PROJECT_NAME}}"
+workspace_mode: "{{WORKSPACE_MODE}}"
+root_agents_path: "{{ROOT_AGENTS_PATH}}"
+max_root_agents_lines: 150
+max_domain_rules_lines: 120
+
+domains:
+{{DOMAINS_YAML}}

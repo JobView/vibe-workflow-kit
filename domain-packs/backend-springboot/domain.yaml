@@ -1,0 +1,15 @@
+id: "backend-springboot"
+name: "Spring Boot 后端 (Kotlin / Java)"
+category: "backend"
+default_stack: "Spring Boot 3 + Kotlin/Java + Gradle/Maven + MyBatis-Plus/JPA + Flyway"
+verify_commands:
+  - "./gradlew compileKotlin"
+  - "./gradlew test"
+high_risk_patterns:
+  - "db/migration/"
+  - "security/"
+  - "auth/"
+  - "payment"
+  - "callback"
+  - "Tenant"
+  - "application*.yml"

@@ -1,0 +1,1375 @@
+#!/usr/bin/env node
+/**
+ * vibe — Zero-dependency CLI for Multi-End SDD Vibe Coding Workflow
+ * Uses ONLY Node.js built-in modules (Node 18+). No npm install, no external CLI.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const VERSION = '1.0.0';
+const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
+const __dirname = path.dirname(__filename);
+const KIT_DIR = path.resolve(__dirname, '..');
+
+// ---------------------------------------------------------------------------
+// Formatting & CLI helpers
+// ---------------------------------------------------------------------------
+
+const COLORS = {
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  cyan: '\x1b[36m',
+};
+
+const useColor = process.stdout.isTTY;
+const c = (color, text) => (useColor ? `${COLORS[color]}${text}${COLORS.reset}` : String(text));
+
+function fail(msg, code = 1) {
+  console.error(`${c('red', 'ERROR:')} ${msg}`);
+  process.exit(code);
+}
+
+function todayStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function compactDateStr() {
+  return todayStr().replace(/-/g, '');
+}
+
+function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        flags[arg.slice(2, eqIdx)] = arg.slice(eqIdx + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags };
+}
+
+function ensureDir(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true });
+}
+
+function copyDirRecursive(src, dest, { force = false } = {}) {
+  ensureDir(dest);
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (entry.name === '.DS_Store') continue;
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath, { force });
+    } else if (force || !fs.existsSync(destPath)) {
+      fs.copyFileSync(srcPath, destPath);
+      const mode = fs.statSync(srcPath).mode;
+      fs.chmodSync(destPath, mode);
+    }
+  }
+}
+
+function writeTextFile(filePath, content, { force = false } = {}) {
+  if (!force && fs.existsSync(filePath)) return false;
+  ensureDir(path.dirname(filePath));
+  fs.writeFileSync(filePath, content, 'utf8');
+  return true;
+}
+
+function renderTemplate(templateStr, vars) {
+  let out = templateStr;
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.split(`{{${k}}}`).join(String(v));
+  }
+  return out;
+}
+
+function readTemplate(relPath) {
+  const full = path.join(KIT_DIR, 'templates', relPath);
+  if (!fs.existsSync(full)) fail(`Missing kit template: ${full}`);
+  return fs.readFileSync(full, 'utf8');
+}
+
+function safeReadText(filePath, maxBytes = 65536) {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    fs.closeSync(fd);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Clean zero-dependency YAML subset parser (scalars, string lists, nested maps)
+// ---------------------------------------------------------------------------
+
+function unquoteScalar(raw) {
+  const s = raw.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^-?\d+$/.test(s)) return Number(s);
+  return s;
+}
+
+function stripInlineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function parseSimpleYaml(text) {
+  const root = {};
+  const lines = text.split(/\r?\n/);
+  const stack = [{ indent: -1, container: root, parentKey: null }];
+
+  for (const rawLine of lines) {
+    const cleaned = stripInlineComment(rawLine).replace(/\s+$/, '');
+    if (!cleaned.trim()) continue;
+    const indent = cleaned.search(/\S/);
+    const content = cleaned.trim();
+
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+
+    if (content.startsWith('- ')) {
+      const val = unquoteScalar(content.slice(2));
+      if (!Array.isArray(top.container)) {
+        if (stack.length >= 2 && top.parentKey !== null) {
+          const grand = stack[stack.length - 2].container;
+          grand[top.parentKey] = [val];
+          top.container = grand[top.parentKey];
+        }
+      } else {
+        top.container.push(val);
+      }
+      continue;
+    }
+
+    const colonIdx = content.indexOf(':');
+    if (colonIdx === -1) continue;
+    const key = content.slice(0, colonIdx).trim();
+    const rest = content.slice(colonIdx + 1).trim();
+
+    if (rest === '') {
+      const child = {};
+      top.container[key] = child;
+      stack.push({ indent, container: child, parentKey: key });
+    } else if (rest === '[]') {
+      top.container[key] = [];
+    } else {
+      top.container[key] = unquoteScalar(rest);
+    }
+  }
+  return root;
+}
+
+// ---------------------------------------------------------------------------
+// Auto-detect Domains in Monorepo / Multi-Repo Workspace (--auto)
+// ---------------------------------------------------------------------------
+
+const IGNORED_SCAN_DIRS = new Set([
+  '.git',
+  '.vibe',
+  '.agents',
+  '.claude',
+  '.cursor',
+  '.github',
+  '.idea',
+  '.vscode',
+  '.gradle',
+  'openspec',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'docs',
+  'scripts',
+  'tmp',
+  'logs',
+  'public',
+  'assets',
+  'vendor',
+  'Pods',
+]);
+
+function detectPackInDir(dirAbs) {
+  const entries = new Set(fs.readdirSync(dirAbs));
+
+  // 1. Flutter
+  if (entries.has('pubspec.yaml')) {
+    const pub = safeReadText(path.join(dirAbs, 'pubspec.yaml'));
+    if (/\bflutter\s*:/.test(pub)) return 'mobile-flutter';
+  }
+
+  // 2. Android Native Compose / Gradle Android
+  const appGradle =
+    safeReadText(path.join(dirAbs, 'app', 'build.gradle.kts')) ||
+    safeReadText(path.join(dirAbs, 'app', 'build.gradle')) ||
+    safeReadText(path.join(dirAbs, 'build.gradle.kts')) ||
+    safeReadText(path.join(dirAbs, 'build.gradle'));
+  if (appGradle && (/com\.android\.application/.test(appGradle) || /android\s*\{/.test(appGradle))) {
+    return 'mobile-android-compose';
+  }
+
+  // 3. Spring Boot (Gradle / Maven)
+  const pom = safeReadText(path.join(dirAbs, 'pom.xml'));
+  if (
+    /spring-boot|org\.springframework/.test(appGradle) ||
+    /spring-boot|org\.springframework/.test(pom)
+  ) {
+    return 'backend-springboot';
+  }
+
+  // 4. iOS Native (Xcode / SPM / CocoaPods — skip Flutter/RN embedded ios/)
+  const hasXcode = Array.from(entries).some(
+    (name) => name.endsWith('.xcodeproj') || name.endsWith('.xcworkspace')
+  );
+  if ((hasXcode || entries.has('Package.swift') || entries.has('Podfile')) && !entries.has('pubspec.yaml')) {
+    return 'mobile-ios';
+  }
+
+  // 5. Mini-Program (WeChat native / UniApp / Taro)
+  if (entries.has('project.config.json') && entries.has('app.json')) {
+    return 'miniapp';
+  }
+  if (entries.has('package.json')) {
+    const pkgText = safeReadText(path.join(dirAbs, 'package.json'));
+    if (/@dcloudio\/|@tarojs\/|miniprogram-api-typings/.test(pkgText)) return 'miniapp';
+    if (/"vue"|"@vue\/|"nuxt"/.test(pkgText)) return 'web-vue';
+    if (/"react"|"next"/.test(pkgText)) return 'web-react';
+    if (/@nestjs\/|"express"|"fastify"|"koa"|"hono"|"prisma"|"drizzle-orm"|"typeorm"|"@types\/node"/.test(pkgText)) {
+      return 'backend-node';
+    }
+  }
+
+  return null;
+}
+
+function suggestAlias(relPath, pack, usedAliases) {
+  const lower = relPath.toLowerCase();
+  let candidate;
+  if (relPath === '.') {
+    candidate = pack.replace(/^(backend|web|mobile)-/, '');
+  } else if (/admin|console|boss|cms/.test(lower)) {
+    candidate = 'admin';
+  } else if (pack.startsWith('backend-')) {
+    candidate = 'backend';
+  } else if (pack === 'miniapp') {
+    candidate = 'miniapp';
+  } else if (pack === 'mobile-ios') {
+    candidate = 'ios';
+  } else if (pack === 'mobile-android-compose') {
+    candidate = 'mobile';
+  } else if (pack === 'mobile-flutter') {
+    candidate = 'flutter';
+  } else if (pack.startsWith('web-')) {
+    candidate = 'web';
+  } else {
+    candidate = path.basename(relPath).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  }
+
+  if (!usedAliases.has(candidate)) {
+    usedAliases.add(candidate);
+    return candidate;
+  }
+  const fallback = path.basename(relPath).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  let finalName = fallback || `${candidate}-2`;
+  let idx = 2;
+  while (usedAliases.has(finalName)) {
+    finalName = `${candidate}-${idx++}`;
+  }
+  usedAliases.add(finalName);
+  return finalName;
+}
+
+function autoDetectDomains(targetDir) {
+  const detected = [];
+  const usedAliases = new Set();
+
+  // First scan 1st-level subdirectories (standard monorepo / multi-repo workspace layout)
+  const subdirs = fs
+    .readdirSync(targetDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !IGNORED_SCAN_DIRS.has(e.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const sub of subdirs) {
+    const abs = path.join(targetDir, sub.name);
+    const pack = detectPackInDir(abs);
+    if (pack) {
+      detected.push({
+        alias: suggestAlias(sub.name, pack, usedAliases),
+        pack,
+        relPath: sub.name,
+      });
+    }
+  }
+
+  // If no subdirectories matched, check the root directory itself (single-end repo)
+  if (detected.length === 0) {
+    const rootPack = detectPackInDir(targetDir);
+    if (rootPack) {
+      detected.push({
+        alias: suggestAlias('.', rootPack, usedAliases),
+        pack: rootPack,
+        relPath: '.',
+      });
+    } else {
+      detected.push({ alias: 'app', pack: 'generic', relPath: '.' });
+    }
+  }
+
+  return detected;
+}
+
+function ensureGitExclude(targetDir, entry) {
+  const excludePath = path.join(targetDir, '.git', 'info', 'exclude');
+  if (!fs.existsSync(path.join(targetDir, '.git'))) return false;
+  ensureDir(path.dirname(excludePath));
+  const current = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+  const lines = current.split(/\r?\n/).map((l) => l.trim());
+  if (lines.includes(entry)) return true;
+  const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
+  fs.appendFileSync(excludePath, `${prefix}\n# Vibe Coding local isolated workspace (zero git-status trace)\n${entry}\n`, 'utf8');
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace & Domain discovery
+// ---------------------------------------------------------------------------
+
+function locateWorkspace(flags) {
+  if (flags.workspace) {
+    const ws = path.resolve(flags.workspace);
+    const cfgPath = path.join(ws, 'config.yaml');
+    if (!fs.existsSync(cfgPath)) fail(`Workspace config not found at ${cfgPath}`);
+    const projectRoot = ws.endsWith(path.join('.vibe', 'workspace'))
+      ? path.resolve(ws, '..', '..')
+      : path.resolve(ws, '..');
+    return loadWorkspace(projectRoot, ws);
+  }
+
+  let dir = process.cwd();
+  while (true) {
+    const rootModeWs = path.join(dir, 'openspec');
+    if (fs.existsSync(path.join(rootModeWs, 'config.yaml'))) {
+      return loadWorkspace(dir, rootModeWs);
+    }
+    const isolatedWs = path.join(dir, '.vibe', 'workspace');
+    if (fs.existsSync(path.join(isolatedWs, 'config.yaml'))) {
+      return loadWorkspace(dir, isolatedWs);
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  fail(
+    'No initialized Vibe workspace found (checked openspec/config.yaml and .vibe/workspace/config.yaml). Run `vibe init --auto` first.'
+  );
+}
+
+function loadWorkspace(projectRoot, workspaceDir) {
+  const cfgPath = path.join(workspaceDir, 'config.yaml');
+  const config = parseSimpleYaml(fs.readFileSync(cfgPath, 'utf8'));
+  const domains = {};
+  const rawDomains = config.domains || {};
+  for (const [alias, meta] of Object.entries(rawDomains)) {
+    const domainDir = path.join(workspaceDir, 'domains', alias);
+    const domainYamlPath = path.join(domainDir, 'domain.yaml');
+    const domainMeta = fs.existsSync(domainYamlPath)
+      ? parseSimpleYaml(fs.readFileSync(domainYamlPath, 'utf8'))
+      : {};
+    domains[alias] = {
+      alias,
+      pack: meta.pack || domainMeta.id || 'generic',
+      path: meta.path || alias,
+      domainDir,
+      rulesPath: path.join(domainDir, 'rules.md'),
+      verifyChecklistPath: path.join(domainDir, 'verify-checklist.md'),
+      meta: domainMeta,
+    };
+  }
+  return { projectRoot, workspaceDir, config, domains };
+}
+
+function getAvailablePacks() {
+  const packsDir = path.join(KIT_DIR, 'domain-packs');
+  if (!fs.existsSync(packsDir)) return {};
+  const result = {};
+  for (const entry of fs.readdirSync(packsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const yamlPath = path.join(packsDir, entry.name, 'domain.yaml');
+    if (!fs.existsSync(yamlPath)) continue;
+    const meta = parseSimpleYaml(fs.readFileSync(yamlPath, 'utf8'));
+    result[entry.name] = {
+      id: entry.name,
+      dir: path.join(packsDir, entry.name),
+      ...meta,
+    };
+  }
+  return result;
+}
+
+function parseDomainsSpec(specStr, packs) {
+  if (!specStr) {
+    return [{ alias: 'app', pack: 'generic', relPath: '.' }];
+  }
+  return specStr
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((item) => {
+      const parts = item.split(':').map((p) => p.trim());
+      let alias, pack, relPath;
+      if (parts.length === 1) {
+        pack = parts[0];
+        alias = pack.replace(/^(backend|web|mobile)-/, '');
+        relPath = alias;
+      } else if (parts.length === 2) {
+        [alias, pack] = parts;
+        relPath = alias;
+      } else {
+        [alias, pack, relPath] = parts;
+      }
+      if (!packs[pack]) {
+        fail(`Unknown domain pack "${pack}". Available: ${Object.keys(packs).join(', ')}`);
+      }
+      return { alias, pack, relPath };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Change parsing helpers
+// ---------------------------------------------------------------------------
+
+function resolveChangeDir(ws, changeId) {
+  if (!changeId) fail('Missing <change-id>. Run `vibe status` to list active changes.');
+  const changesRoot = path.join(ws.workspaceDir, 'changes');
+  const exact = path.join(changesRoot, changeId);
+  if (fs.existsSync(exact) && fs.statSync(exact).isDirectory()) {
+    return { id: changeId, dir: exact };
+  }
+  if (fs.existsSync(changesRoot)) {
+    const matches = fs
+      .readdirSync(changesRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== 'archive' && e.name.includes(changeId));
+    if (matches.length === 1) {
+      return { id: matches[0].name, dir: path.join(changesRoot, matches[0].name) };
+    }
+    if (matches.length > 1) {
+      fail(`Ambiguous change id "${changeId}". Matches: ${matches.map((m) => m.name).join(', ')}`);
+    }
+  }
+  fail(`Change "${changeId}" not found in ${changesRoot}`);
+}
+
+function parseChangeMetadata(changeDir) {
+  const tasksPath = path.join(changeDir, 'tasks.md');
+  const proposalPath = path.join(changeDir, 'proposal.md');
+  const text = fs.existsSync(tasksPath)
+    ? fs.readFileSync(tasksPath, 'utf8')
+    : fs.existsSync(proposalPath)
+      ? fs.readFileSync(proposalPath, 'utf8')
+      : '';
+
+  const sizeMatch = text.match(/\*\*(?:Size|分级)\*\*:\s*`?([SML])`?/i);
+  const domainsMatch = text.match(/\*\*(?:Domains|涉及端)\*\*:\s*`?([^`\n]+)`?/i);
+  const size = sizeMatch ? sizeMatch[1].toUpperCase() : '?';
+  const domains = domainsMatch
+    ? domainsMatch[1]
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  return { size, domains, tasksText: fs.existsSync(tasksPath) ? fs.readFileSync(tasksPath, 'utf8') : '' };
+}
+
+function extractMarkdownSectionBullets(mdText, headingRegex) {
+  const lines = mdText.split(/\r?\n/);
+  let inside = false;
+  const items = [];
+  for (const line of lines) {
+    if (/^#{1,3}\s+/.test(line)) {
+      if (inside) break;
+      if (headingRegex.test(line)) inside = true;
+      continue;
+    }
+    if (!inside) continue;
+    const m = line.match(/^\s*-\s+`?([^`<\n]+?)`?(?:\s*#.*)?$/);
+    if (m) {
+      const val = m[1].trim();
+      if (val && !val.startsWith('<!--')) items.push(val);
+    }
+  }
+  return items;
+}
+
+function countTasks(tasksText) {
+  const total = (tasksText.match(/^\s*-\s+\[[ xX]\]/gm) || []).length;
+  const done = (tasksText.match(/^\s*-\s+\[[xX]\]/gm) || []).length;
+  return { done, total };
+}
+
+function matchesPattern(filePath, pattern) {
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  if (!normPat) return false;
+  if (normPat === '.' || normPat === '*' || normPat === '**') return true;
+
+  if (normPat.includes('*')) {
+    const escaped = normPat
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*/g, '<<GLOBSTAR>>')
+      .replace(/\*/g, '[^/]*')
+      .replace(/<<GLOBSTAR>>/g, '.*');
+    return new RegExp(`^${escaped}$`).test(normFile) || new RegExp(`^${escaped}/`).test(normFile);
+  }
+  const cleanDir = normPat.replace(/\/+$/, '');
+  return normFile === cleanDir || normFile.startsWith(`${cleanDir}/`);
+}
+
+function collectGitModifiedFiles(ws, baseRef = null) {
+  const files = new Set();
+
+  function readGitStatus(repoDir, prefix) {
+    if (!fs.existsSync(path.join(repoDir, '.git'))) return;
+    const addRel = (raw) => {
+      const cleaned = raw.trim().replace(/^"(.*)"$/, '$1');
+      if (!cleaned) return;
+      const fullRel = prefix ? path.posix.join(prefix.replace(/\\/g, '/'), cleaned) : cleaned;
+      files.add(fullRel);
+    };
+    try {
+      const out = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      });
+      for (const line of out.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        let rawPath = line.slice(3).trim();
+        if (rawPath.includes(' -> ')) rawPath = rawPath.split(' -> ').pop().trim();
+        addRel(rawPath);
+      }
+    } catch {
+      // Ignore non-git or inaccessible repo errors
+    }
+    if (baseRef) {
+      try {
+        const diffOut = execFileSync('git', ['diff', '--name-only', `${baseRef}...HEAD`], {
+          cwd: repoDir,
+          encoding: 'utf8',
+        });
+        for (const line of diffOut.split(/\r?\n/)) addRel(line);
+      } catch {
+        // Base ref may not exist in every child repo
+      }
+    }
+  }
+
+  readGitStatus(ws.projectRoot, '');
+  for (const dom of Object.values(ws.domains)) {
+    if (dom.path === '.' || dom.path === '') continue;
+    const domAbs = path.resolve(ws.projectRoot, dom.path);
+    if (domAbs !== ws.projectRoot && fs.existsSync(path.join(domAbs, '.git'))) {
+      readGitStatus(domAbs, dom.path);
+    }
+  }
+
+  return Array.from(files).sort();
+}
+
+// ---------------------------------------------------------------------------
+// Command Implementations
+// ---------------------------------------------------------------------------
+
+function cmdHelp() {
+  console.log(`${c('bold', `vibe v${VERSION}`)} — Zero-Dependency Multi-End SDD Vibe Coding CLI
+
+${c('cyan', 'Usage:')}
+  vibe packs                                           列出所有预置垂直端能力包 (9 套主流栈)
+  vibe init [target-dir] --auto [options]              自动探测目录技术栈并初始化控制面
+  vibe init [target-dir] --domains <spec> [options]    手动指定端映射并初始化控制面
+  vibe doctor                                          体检工作区健康度与文档行预算
+  vibe new <slug> --size <S|M|L> --domains <d1,d2>     按分级创建变更包并自动装配范围与校验命令
+  vibe status                                          查看所有进行中变更的切片进度与验收状态
+  vibe context <change-id> [--domain <d>]              生成跨 AI 工具最小上下文加载清单 (10 秒接力)
+  vibe diff-check <change-id> [--base <ref>]           比对工作区(及相对基线)改动与边界/禁改区/高危路径
+  vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
+  vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
+  vibe sync-packs [--force]                            同步最新验收清单基线 (绝不覆盖项目定制规则与规格)
+  vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
+
+${c('cyan', 'Init Options:')}
+  --auto                                  自动扫描根目录/一级子目录识别主流技术栈并生成端映射
+  --domains <alias:pack[:rel-path],...>   例: backend:backend-springboot:server,admin:web-vue:admin-web
+  --mode <root|isolated>                  root=落地 openspec/+AGENTS.md; isolated=落地 .vibe/workspace
+  --git-exclude                           在 isolated 模式下自动写入 .git/info/exclude (默认开启，零 git 痕迹)
+  --no-git-exclude                        不写入 .git/info/exclude
+  --name <project-name>                   项目名称 (默认取目录名)
+  --tools <all|none|claude,cursor,copilot> 生成 5 行多工具指针文件 (root 模式默认 all, isolated 默认 none)
+  --force                                 覆盖已存在的模板文件
+`);
+}
+
+function cmdPacks() {
+  const packs = getAvailablePacks();
+  console.log(c('bold', `Available Domain Packs (${Object.keys(packs).length}):\n`));
+  for (const p of Object.values(packs)) {
+    console.log(`  ${c('cyan', p.id.padEnd(24))} ${c('bold', p.name || '')}`);
+    console.log(`    ${c('dim', `stack: ${p.default_stack || '-'}`)}`);
+    const cmds = Array.isArray(p.verify_commands) ? p.verify_commands.join(' && ') : '-';
+    console.log(`    ${c('dim', `verify: ${cmds}`)}`);
+  }
+}
+
+function cmdInit(positional, flags) {
+  const packs = getAvailablePacks();
+  const targetDir = path.resolve(positional[0] || process.cwd());
+  const mode = flags.mode === 'isolated' ? 'isolated' : 'root';
+  const force = Boolean(flags.force);
+  const projectName = flags.name || path.basename(targetDir);
+
+  let domainSpecs;
+  if (flags.domains) {
+    domainSpecs = parseDomainsSpec(flags.domains, packs);
+  } else if (flags.auto || !flags.domains) {
+    domainSpecs = autoDetectDomains(targetDir);
+  }
+
+  const wsDir = mode === 'isolated' ? path.join(targetDir, '.vibe', 'workspace') : path.join(targetDir, 'openspec');
+  const wsRel = path.relative(targetDir, wsDir).replace(/\\/g, '/');
+  const rootAgentsFile = mode === 'isolated' ? path.join(wsDir, 'AGENTS.pilot.md') : path.join(targetDir, 'AGENTS.md');
+  const rootAgentsRel = path.relative(targetDir, rootAgentsFile).replace(/\\/g, '/');
+  const skillsDest = mode === 'isolated' ? path.join(wsDir, 'skills') : path.join(targetDir, '.agents', 'skills');
+
+  ensureDir(wsDir);
+  ensureDir(path.join(wsDir, 'adr'));
+  ensureDir(path.join(wsDir, 'specs', '_contracts'));
+  ensureDir(path.join(wsDir, 'changes', 'archive'));
+  ensureDir(path.join(wsDir, 'domains'));
+
+  const domainsYamlLines = [];
+  const routerRows = [
+    '| 端标识 | 代码路径 | 垂直包 | 端规范与验收门禁 |',
+    '| :--- | :--- | :--- | :--- |',
+  ];
+  const mapRows = [];
+
+  for (const d of domainSpecs) {
+    const packObj = packs[d.pack];
+    const domDest = path.join(wsDir, 'domains', d.alias);
+    copyDirRecursive(packObj.dir, domDest, { force });
+
+    domainsYamlLines.push(`  ${d.alias}:`);
+    domainsYamlLines.push(`    pack: "${d.pack}"`);
+    domainsYamlLines.push(`    path: "${d.relPath}"`);
+
+    const rulesRel = `${wsRel}/domains/${d.alias}/rules.md`;
+    const checklistRel = `${wsRel}/domains/${d.alias}/verify-checklist.md`;
+    routerRows.push(`| \`${d.alias}\` | \`${d.relPath}\` | \`${d.pack}\` | \`${rulesRel}\` · \`${checklistRel}\` |`);
+    mapRows.push(
+      `| \`${d.alias}\` | \`${d.relPath}\` | \`${d.pack}\` | ${packObj.default_stack || '-'} | <!-- TODO --> |`
+    );
+  }
+
+  const configContent = renderTemplate(readTemplate('config.yaml'), {
+    PROJECT_NAME: projectName,
+    WORKSPACE_MODE: mode,
+    ROOT_AGENTS_PATH: rootAgentsRel,
+    DOMAINS_YAML: domainsYamlLines.join('\n'),
+  });
+  writeTextFile(path.join(wsDir, 'config.yaml'), configContent, { force });
+
+  writeTextFile(
+    path.join(wsDir, 'project-map.md'),
+    renderTemplate(readTemplate('project-map.md'), {
+      PROJECT_NAME: projectName,
+      DOMAIN_MAP_ROWS: mapRows.join('\n'),
+    }),
+    { force }
+  );
+  writeTextFile(path.join(wsDir, 'glossary.md'), readTemplate('glossary.md'), { force });
+
+  writeTextFile(
+    path.join(wsDir, 'specs', '_contracts', 'INDEX.md'),
+    '# Cross-Domain Contracts Index\n\n归档后的跨端契约将自动登记在此。\n',
+    { force }
+  );
+
+  const agentsContent = renderTemplate(readTemplate('AGENTS.root.md'), {
+    PROJECT_NAME: projectName,
+    WORKSPACE_REL: wsRel,
+    VIBE_BIN: 'vibe',
+    DOMAIN_ROUTER_TABLE: routerRows.join('\n'),
+    PROJECT_EXTRA_REDLINES: '',
+  });
+  writeTextFile(rootAgentsFile, agentsContent, { force });
+
+  // Copy universal backbone skills into workspace/project if not already globally managed
+  if (flags['copy-skills'] || mode === 'root') {
+    const kitSkillsDir = path.join(KIT_DIR, 'skills');
+    for (const entry of fs.readdirSync(kitSkillsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === 'vibe-bootstrap') continue;
+      copyDirRecursive(path.join(kitSkillsDir, entry.name), path.join(skillsDest, entry.name), { force });
+    }
+  }
+
+  // Generate 5-line multi-tool pointers
+  const toolsOpt = flags.tools ?? (mode === 'root' ? 'all' : 'none');
+  const toolSet =
+    toolsOpt === 'all'
+      ? new Set(['claude', 'cursor', 'copilot'])
+      : toolsOpt === 'none'
+        ? new Set()
+        : new Set(String(toolsOpt).split(',').map((s) => s.trim()));
+
+  const pointerVars = { AGENTS_PATH: rootAgentsRel };
+  if (toolSet.has('claude')) {
+    writeTextFile(
+      path.join(targetDir, 'CLAUDE.md'),
+      renderTemplate(readTemplate('tool-pointers/CLAUDE.md'), pointerVars),
+      { force }
+    );
+  }
+  if (toolSet.has('cursor')) {
+    writeTextFile(
+      path.join(targetDir, '.cursor', 'rules', '00-vibe-router.mdc'),
+      renderTemplate(readTemplate('tool-pointers/cursor-router.mdc'), pointerVars),
+      { force }
+    );
+  }
+  if (toolSet.has('copilot')) {
+    writeTextFile(
+      path.join(targetDir, '.github', 'copilot-instructions.md'),
+      renderTemplate(readTemplate('tool-pointers/copilot-instructions.md'), pointerVars),
+      { force }
+    );
+  }
+
+  // Zero-trace git exclude for isolated mode
+  let gitExcludeApplied = false;
+  const shouldExclude =
+    flags['git-exclude'] || (mode === 'isolated' && !flags['no-git-exclude']);
+  if (shouldExclude) {
+    gitExcludeApplied = ensureGitExclude(targetDir, '.vibe/');
+  }
+
+  console.log(`${c('green', 'Initialized Vibe Workflow Workspace')}`);
+  console.log(`  Mode:        ${mode}${gitExcludeApplied ? ' (+ .git/info/exclude zero-trace)' : ''}`);
+  console.log(`  Workspace:   ${wsDir}`);
+  console.log(`  Router:      ${rootAgentsFile}`);
+  console.log(`  Domains:     ${domainSpecs.map((d) => `${d.alias}(${d.pack}->${d.relPath})`).join(', ')}`);
+}
+
+function cmdSyncPacks(flags) {
+  const ws = locateWorkspace(flags);
+  const packs = getAvailablePacks();
+  const force = Boolean(flags.force);
+
+  console.log(c('bold', `Syncing Domain Packs — ${ws.config.project_name || path.basename(ws.projectRoot)}\n`));
+  for (const dom of Object.values(ws.domains)) {
+    const packObj = packs[dom.pack];
+    if (!packObj) {
+      console.log(`  ${c('yellow', '[SKIP]')} ${dom.alias}: unknown pack "${dom.pack}"`);
+      continue;
+    }
+    const checklistSrc = path.join(packObj.dir, 'verify-checklist.md');
+    const checklistDest = dom.verifyChecklistPath;
+    if (fs.existsSync(checklistSrc)) {
+      if (force || !fs.existsSync(checklistDest)) {
+        fs.copyFileSync(checklistSrc, checklistDest);
+        console.log(`  ${c('green', '[UPDATED]')} ${dom.alias}: verify-checklist.md (${dom.pack})`);
+      } else {
+        const same = fs.readFileSync(checklistSrc, 'utf8') === fs.readFileSync(checklistDest, 'utf8');
+        console.log(
+          `  ${same ? c('dim', '[UP-TO-DATE]') : c('cyan', '[DIFF]')} ${dom.alias}: verify-checklist.md ${same ? '' : '(pass --force to update)'}`
+        );
+      }
+    }
+    console.log(`  ${c('dim', '[KEPT]')}    ${dom.alias}: rules.md & domain.yaml preserved (project customizations untouched)`);
+  }
+}
+
+function cmdDoctor(flags) {
+  const ws = locateWorkspace(flags);
+  let errors = 0;
+  let warnings = 0;
+
+  const ok = (msg) => console.log(`  ${c('green', '[OK]')}   ${msg}`);
+  const warn = (msg) => {
+    warnings++;
+    console.log(`  ${c('yellow', '[WARN]')} ${msg}`);
+  };
+  const err = (msg) => {
+    errors++;
+    console.log(`  ${c('red', '[ERR]')}  ${msg}`);
+  };
+
+  console.log(c('bold', `Vibe Doctor — ${ws.config.project_name || path.basename(ws.projectRoot)}`));
+  console.log(c('dim', `Workspace: ${ws.workspaceDir}\n`));
+
+  for (const rel of ['config.yaml', 'project-map.md', 'glossary.md', 'specs', 'changes']) {
+    const p = path.join(ws.workspaceDir, rel);
+    if (fs.existsSync(p)) ok(`Core artifact present: ${rel}`);
+    else err(`Missing core artifact: ${rel}`);
+  }
+
+  const maxRoot = Number(ws.config.max_root_agents_lines || 150);
+  const rootAgentsPath = path.resolve(ws.projectRoot, ws.config.root_agents_path || 'AGENTS.md');
+  if (fs.existsSync(rootAgentsPath)) {
+    const lines = fs.readFileSync(rootAgentsPath, 'utf8').split(/\r?\n/).length;
+    if (lines <= maxRoot) ok(`Root router line budget: ${lines}/${maxRoot} lines (${ws.config.root_agents_path})`);
+    else warn(`Root router exceeds budget: ${lines}/${maxRoot} lines — compress or push details into domain rules!`);
+  } else {
+    warn(`Root router file not found: ${ws.config.root_agents_path}`);
+  }
+
+  const maxDomain = Number(ws.config.max_domain_rules_lines || 120);
+  const domainEntries = Object.values(ws.domains);
+  if (domainEntries.length === 0) warn('No domains registered in config.yaml');
+
+  for (const d of domainEntries) {
+    const codeAbs = path.resolve(ws.projectRoot, d.path);
+    if (fs.existsSync(codeAbs)) ok(`Domain "${d.alias}" code path exists: ${d.path}`);
+    else err(`Domain "${d.alias}" code path missing: ${d.path}`);
+
+    if (fs.existsSync(d.rulesPath)) {
+      const lines = fs.readFileSync(d.rulesPath, 'utf8').split(/\r?\n/).length;
+      if (lines <= maxDomain) ok(`Domain "${d.alias}" rules budget: ${lines}/${maxDomain} lines`);
+      else warn(`Domain "${d.alias}" rules.md exceeds budget: ${lines}/${maxDomain} lines`);
+    } else {
+      err(`Domain "${d.alias}" missing rules.md`);
+    }
+
+    if (fs.existsSync(d.verifyChecklistPath)) ok(`Domain "${d.alias}" verify-checklist.md present`);
+    else err(`Domain "${d.alias}" missing verify-checklist.md`);
+  }
+
+  const changesDir = path.join(ws.workspaceDir, 'changes');
+  if (fs.existsSync(changesDir)) {
+    const active = fs
+      .readdirSync(changesDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== 'archive');
+    ok(`Active changes count: ${active.length}`);
+    for (const ch of active) {
+      const chDir = path.join(changesDir, ch.name);
+      const { size } = parseChangeMetadata(chDir);
+      if ((size === 'M' || size === 'L') && !fs.existsSync(path.join(chDir, 'handoff.md'))) {
+        warn(`Active ${size}-size change "${ch.name}" is missing handoff.md`);
+      }
+    }
+  }
+
+  console.log(`\nSummary: ${errors} error(s), ${warnings} warning(s).`);
+  if (errors > 0) process.exit(1);
+}
+
+function cmdNew(positional, flags) {
+  const ws = locateWorkspace(flags);
+  const rawSlug = positional[0];
+  if (!rawSlug) fail('Usage: vibe new <slug> --size <S|M|L> --domains <d1,d2> [--title "..."]');
+
+  const slug = rawSlug
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const size = String(flags.size || 'M').toUpperCase();
+  if (!['S', 'M', 'L'].includes(size)) fail(`Invalid --size "${size}". Must be S, M, or L.`);
+
+  const requestedDomains = flags.domains
+    ? String(flags.domains)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : Object.keys(ws.domains);
+
+  for (const d of requestedDomains) {
+    if (!ws.domains[d]) {
+      fail(`Unknown domain "${d}". Configured domains: ${Object.keys(ws.domains).join(', ')}`);
+    }
+  }
+
+  const changeId = `${compactDateStr()}-${slug}`;
+  const changeDir = path.join(ws.workspaceDir, 'changes', changeId);
+  if (fs.existsSync(changeDir)) fail(`Change directory already exists: ${changeDir}`);
+
+  ensureDir(changeDir);
+
+  const title = flags.title || slug;
+  const capability = flags.cap || slug;
+  const domainsStr = requestedDomains.join(', ');
+  const needsContract = size === 'L' || (size === 'M' && requestedDomains.length >= 2);
+
+  const allowedScopeLines = requestedDomains
+    .map((d) => {
+      const p = ws.domains[d].path;
+      return `- \`${p.endsWith('/') ? p : `${p}/`}\``;
+    })
+    .join('\n');
+
+  const verifyCmdBlocks = requestedDomains
+    .map((d) => {
+      const dom = ws.domains[d];
+      const cmds = Array.isArray(dom.meta.verify_commands) ? dom.meta.verify_commands : [];
+      const lines = cmds.map((cmd) => `  - [ ] \`(cd ${dom.path} && ${cmd})\` → <!-- TODO: 结果摘要 -->`);
+      return `- **${d}** (\`${dom.path}\`):\n${lines.join('\n') || '  - [ ] <!-- TODO: 配置校验命令 -->'}`;
+    })
+    .join('\n');
+
+  const vars = {
+    CHANGE_ID: changeId,
+    TITLE: title,
+    DATE: todayStr(),
+    SIZE: size,
+    DOMAINS: domainsStr,
+    CAPABILITY: capability,
+    ALLOWED_SCOPE_LINES: allowedScopeLines || '- <!-- TODO -->',
+    CONTRACT_HINT: needsContract ? `, \`changes/${changeId}/contract.md\`` : '',
+    DOMAIN_VERIFY_COMMANDS: verifyCmdBlocks,
+  };
+
+  const created = [];
+  const createFromTpl = (tpl, destRel) => {
+    const dest = path.join(changeDir, destRel);
+    writeTextFile(dest, renderTemplate(readTemplate(`change/${tpl}`), vars), { force: true });
+    created.push(destRel);
+  };
+
+  if (size === 'S') {
+    createFromTpl('tasks.md', 'tasks.md');
+    createFromTpl('verify.md', 'verify.md');
+  } else if (size === 'M') {
+    createFromTpl('proposal.md', 'proposal.md');
+    if (needsContract) createFromTpl('contract.md', 'contract.md');
+    createFromTpl('tasks.md', 'tasks.md');
+    createFromTpl('handoff.md', 'handoff.md');
+    createFromTpl('verify.md', 'verify.md');
+  } else {
+    createFromTpl('proposal.md', 'proposal.md');
+    createFromTpl('contract.md', 'contract.md');
+    createFromTpl('design.md', 'design.md');
+    createFromTpl('delta-spec.md', path.join('specs', capability, 'spec.md'));
+    createFromTpl('tasks.md', 'tasks.md');
+    createFromTpl('handoff.md', 'handoff.md');
+    createFromTpl('verify.md', 'verify.md');
+  }
+
+  console.log(`${c('green', 'Created Change:')} ${c('bold', changeId)} (Size: ${size}, Domains: ${domainsStr})`);
+  console.log(`  Path:  ${changeDir}`);
+  console.log(`  Files: ${created.join(', ')}`);
+  console.log(`\nNext: run ${c('cyan', `vibe context ${changeId}`)} when starting or switching AI tools.`);
+}
+
+function cmdStatus(flags) {
+  const ws = locateWorkspace(flags);
+  const changesRoot = path.join(ws.workspaceDir, 'changes');
+  if (!fs.existsSync(changesRoot)) {
+    console.log('No changes directory.');
+    return;
+  }
+  const active = fs
+    .readdirSync(changesRoot, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== 'archive')
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (active.length === 0) {
+    console.log(c('dim', 'No active changes. Run `vibe new <slug> --size M --domains ...` to start one.'));
+    return;
+  }
+
+  console.log(c('bold', `Active Changes (${active.length}):\n`));
+  for (const entry of active) {
+    const chDir = path.join(changesRoot, entry.name);
+    const { size, domains, tasksText } = parseChangeMetadata(chDir);
+    const { done, total } = countTasks(tasksText);
+    const handoffPath = path.join(chDir, 'handoff.md');
+    let stage = '-';
+    let breaker = '-';
+    if (fs.existsSync(handoffPath)) {
+      const ht = fs.readFileSync(handoffPath, 'utf8');
+      const sm = ht.match(/\*\*当前阶段\*\*:\s*([^\n]+)/);
+      const bm = ht.match(/\*\*两轮熔断状态\*\*:\s*`?([^`\n(]+)`?/);
+      if (sm) stage = sm[1].trim();
+      if (bm) breaker = bm[1].trim();
+    }
+    const verifyPath = path.join(chDir, 'verify.md');
+    const verifyTodos = fs.existsSync(verifyPath)
+      ? (fs.readFileSync(verifyPath, 'utf8').match(/<!--\s*TODO/g) || []).length
+      : -1;
+    const verifyStatus =
+      verifyTodos === -1
+        ? c('red', 'missing')
+        : verifyTodos === 0
+          ? c('green', 'READY')
+          : c('yellow', `${verifyTodos} TODO`);
+
+    console.log(`  ${c('cyan', entry.name)}  [${size}]  domains: ${domains.join(',') || '-'}`);
+    console.log(`    tasks: ${done}/${total}  |  stage: ${stage}  |  breaker: ${breaker}  |  verify: ${verifyStatus}`);
+  }
+}
+
+function cmdContext(positional, flags) {
+  const ws = locateWorkspace(flags);
+  const { id, dir } = resolveChangeDir(ws, positional[0]);
+  const { size, domains } = parseChangeMetadata(dir);
+  const targetDomains = flags.domain
+    ? String(flags.domain)
+        .split(',')
+        .map((s) => s.trim())
+    : domains;
+
+  const rel = (abs) => path.relative(ws.projectRoot, abs).replace(/\\/g, '/');
+  const readOrder = [];
+
+  const pushIfExists = (abs, note) => {
+    if (fs.existsSync(abs)) readOrder.push({ file: rel(abs), note });
+  };
+
+  pushIfExists(path.resolve(ws.projectRoot, ws.config.root_agents_path || 'AGENTS.md'), '根总宪章与路由表');
+  pushIfExists(path.join(dir, 'handoff.md'), '优先读取：当前进度、卡点与已尝试失败路径');
+  pushIfExists(path.join(dir, 'tasks.md'), '垂直切片任务、Allowed Scope 与 Do-Not-Touch');
+  pushIfExists(path.join(dir, 'contract.md'), '跨端冻结契约（接口/字段真相源）');
+  pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC) 与 Non-Goals');
+  pushIfExists(path.join(dir, 'design.md'), '复用清单与公共模块影响面');
+
+  for (const d of targetDomains) {
+    const dom = ws.domains[d];
+    if (!dom) continue;
+    pushIfExists(dom.rulesPath, `[${d}] 本端垂直规范（仅加载涉及端）`);
+    pushIfExists(dom.verifyChecklistPath, `[${d}] 本端验收门禁`);
+    const localAgents = path.resolve(ws.projectRoot, dom.path, 'AGENTS.md');
+    pushIfExists(localAgents, `[${d}] 代码目录级局部规范`);
+  }
+
+  console.log(c('bold', `Context Manifest for ${id} (Size: ${size}, Domains: ${targetDomains.join(', ')})`));
+  console.log(c('dim', '严格按以下最小文件清单加载上下文，严禁顺手加载无关端规则：\n'));
+  readOrder.forEach((item, idx) => {
+    console.log(`  ${idx + 1}. ${c('cyan', item.file)}  ${c('dim', `— ${item.note}`)}`);
+  });
+
+  console.log(`\n${c('bold', '跨 AI 工具一键接力口令（复制到任意工具即可继续）：')}`);
+  console.log(
+    `  继续处理变更 ${id}。请严格按顺序只阅读上述清单文件（先看 handoff.md 里的失败路径与下一步起点），禁止加载无关端规则，严格遵守 tasks.md 的 Allowed Scope 与 Do-Not-Touch。`
+  );
+}
+
+function cmdDiffCheck(positional, flags) {
+  const ws = locateWorkspace(flags);
+  const { id, dir } = resolveChangeDir(ws, positional[0]);
+  const { domains, tasksText } = parseChangeMetadata(dir);
+  if (!tasksText) fail(`Missing tasks.md in ${dir}`);
+
+  const allowed = extractMarkdownSectionBullets(tasksText, /^##\s+Allowed Scope/i);
+  const doNotTouch = extractMarkdownSectionBullets(tasksText, /^##\s+Do-Not-Touch/i);
+  const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
+
+  const highRiskPatterns = [];
+  for (const d of domains) {
+    const dom = ws.domains[d];
+    if (dom && Array.isArray(dom.meta.high_risk_patterns)) {
+      for (const p of dom.meta.high_risk_patterns) {
+        highRiskPatterns.push({ domain: d, pattern: p });
+      }
+    }
+  }
+
+  const allModified = collectGitModifiedFiles(ws, flags.base || null);
+  const businessModified = allModified.filter(
+    (f) => !f.startsWith(`${wsRel}/`) && !f.startsWith('.vibe/') && f !== '.gitignore'
+  );
+
+  const violations = [];
+  const outOfScope = [];
+  const highRiskHits = [];
+  const okFiles = [];
+
+  for (const file of businessModified) {
+    const hitForbidden = doNotTouch.find((pat) => matchesPattern(file, pat));
+    if (hitForbidden) {
+      violations.push({ file, pattern: hitForbidden });
+      continue;
+    }
+    const isAllowed = allowed.length === 0 || allowed.some((pat) => matchesPattern(file, pat));
+    if (!isAllowed) {
+      outOfScope.push(file);
+    } else {
+      okFiles.push(file);
+    }
+
+    for (const hr of highRiskPatterns) {
+      if (file.includes(hr.pattern) || matchesPattern(file, hr.pattern)) {
+        highRiskHits.push({ file, domain: hr.domain, pattern: hr.pattern });
+      }
+    }
+  }
+
+  console.log(c('bold', `Diff Boundary Check — ${id}`));
+  console.log(`  Allowed Scope: ${allowed.join(', ') || '(unrestricted)'}`);
+  console.log(`  Do-Not-Touch:  ${doNotTouch.join(', ') || '(none)'}`);
+  console.log(`  Modified business files scanned: ${businessModified.length}\n`);
+
+  if (violations.length > 0) {
+    console.log(c('red', `  [FAIL] Do-Not-Touch Violations (${violations.length}):`));
+    for (const v of violations) console.log(`    - ${v.file}  (matched: ${v.pattern})`);
+  }
+  if (outOfScope.length > 0) {
+    console.log(c('red', `  [FAIL] Out of Allowed Scope (${outOfScope.length}):`));
+    for (const f of outOfScope) console.log(`    - ${f}`);
+  }
+  if (highRiskHits.length > 0) {
+    console.log(c('yellow', `  [WARN] High-Risk Path Hits (must mark [!] in verify.md for human review):`));
+    for (const h of highRiskHits) console.log(`    - ${h.file}  (${h.domain}: ${h.pattern})`);
+  }
+  if (violations.length === 0 && outOfScope.length === 0) {
+    console.log(c('green', `  [PASS] All ${okFiles.length} modified business file(s) are strictly within Allowed Scope.`));
+  }
+
+  if (violations.length > 0 || outOfScope.length > 0) {
+    process.exit(1);
+  }
+}
+
+function cmdVerify(positional, flags) {
+  const ws = locateWorkspace(flags);
+  const { id, dir } = resolveChangeDir(ws, positional[0]);
+  const { domains } = parseChangeMetadata(dir);
+  const targetDomains = flags.domain
+    ? String(flags.domain)
+        .split(',')
+        .map((s) => s.trim())
+    : domains;
+  const shouldRun = Boolean(flags.run);
+
+  console.log(c('bold', `Verification Plan — ${id} (${shouldRun ? 'EXECUTION MODE' : 'DRY PLAN'})\n`));
+  let failed = 0;
+  const summaryLines = [];
+
+  for (const d of targetDomains) {
+    const dom = ws.domains[d];
+    if (!dom) {
+      console.log(c('yellow', `  Skipping unknown domain "${d}"`));
+      continue;
+    }
+    const cmds = Array.isArray(dom.meta.verify_commands) ? dom.meta.verify_commands : [];
+    const cwd = path.resolve(ws.projectRoot, dom.path);
+    console.log(`${c('cyan', `[${d}]`)} dir: ${dom.path}  |  checklist: ${path.relative(ws.projectRoot, dom.verifyChecklistPath)}`);
+
+    for (const cmd of cmds) {
+      if (!shouldRun) {
+        console.log(`  $ (cd ${dom.path} && ${cmd})`);
+        continue;
+      }
+      console.log(`  Running: ${c('dim', `(cd ${dom.path} && ${cmd})`)}`);
+      const res = spawnSync(cmd, { cwd, shell: true, encoding: 'utf8', stdio: 'pipe' });
+      const status = res.status === 0;
+      if (status) {
+        console.log(`    ${c('green', '[PASS]')} exit 0`);
+        summaryLines.push(`- [x] \`[${d}] ${cmd}\` — PASS (exit 0)`);
+      } else {
+        failed++;
+        console.log(`    ${c('red', `[FAIL] exit ${res.status}`)}`);
+        const tail = `${res.stdout || ''}\n${res.stderr || ''}`.trim().split(/\r?\n/).slice(-12).join('\n');
+        if (tail) console.log(c('dim', tail.replace(/^/gm, '      ')));
+        summaryLines.push(`- [ ] \`[${d}] ${cmd}\` — FAIL (exit ${res.status})`);
+      }
+    }
+  }
+
+  if (shouldRun) {
+    console.log(`\n${c('bold', 'Markdown Evidence Snippet (可粘贴进 verify.md):')}`);
+    summaryLines.forEach((l) => console.log(l));
+    if (failed > 0) process.exit(1);
+  } else {
+    console.log(`\nTip: add ${c('cyan', '--run')} to execute these commands automatically.`);
+  }
+}
+
+function cmdArchive(positional, flags) {
+  const ws = locateWorkspace(flags);
+  const { id, dir } = resolveChangeDir(ws, positional[0]);
+  const force = Boolean(flags.force);
+
+  const tasksPath = path.join(dir, 'tasks.md');
+  const verifyPath = path.join(dir, 'verify.md');
+
+  if (!force) {
+    if (fs.existsSync(tasksPath)) {
+      const { done, total } = countTasks(fs.readFileSync(tasksPath, 'utf8'));
+      if (total > 0 && done < total) {
+        fail(`Archive blocked: tasks.md has ${total - done} unchecked task(s) (${done}/${total}). Complete them or pass --force.`);
+      }
+    }
+    if (!fs.existsSync(verifyPath)) {
+      fail(`Archive blocked: missing verify.md. Complete verification report or pass --force.`);
+    }
+    const verifyText = fs.readFileSync(verifyPath, 'utf8');
+    const todos = (verifyText.match(/<!--\s*TODO/g) || []).length;
+    if (todos > 0) {
+      fail(`Archive blocked: verify.md still contains ${todos} unfilled <!-- TODO --> placeholder(s). Fill real evidence or pass --force.`);
+    }
+  }
+
+  const deltaSpecsDir = path.join(dir, 'specs');
+  const mergedSpecs = [];
+  if (fs.existsSync(deltaSpecsDir)) {
+    for (const entry of fs.readdirSync(deltaSpecsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const srcSpec = path.join(deltaSpecsDir, entry.name, 'spec.md');
+      if (!fs.existsSync(srcSpec)) continue;
+      const destSpec = path.join(ws.workspaceDir, 'specs', entry.name, 'spec.md');
+      const deltaContent = fs.readFileSync(srcSpec, 'utf8').trim();
+      ensureDir(path.dirname(destSpec));
+
+      if (!fs.existsSync(destSpec)) {
+        const initial = `# Capability Spec: ${entry.name}\n\n> 长期活规格真相源（由 \`vibe archive\` 自动维护）\n\n---\n\n## Delta Merged: ${id} (${todayStr()})\n\n${deltaContent}\n`;
+        fs.writeFileSync(destSpec, initial, 'utf8');
+      } else {
+        const appendBlock = `\n---\n\n## Delta Merged: ${id} (${todayStr()})\n\n${deltaContent}\n`;
+        fs.appendFileSync(destSpec, appendBlock, 'utf8');
+      }
+      mergedSpecs.push(`specs/${entry.name}/spec.md`);
+    }
+  }
+
+  const contractSrc = path.join(dir, 'contract.md');
+  let archivedContract = null;
+  if (fs.existsSync(contractSrc)) {
+    const contractsDir = path.join(ws.workspaceDir, 'specs', '_contracts');
+    ensureDir(contractsDir);
+    const destContract = path.join(contractsDir, `${id}.md`);
+    fs.copyFileSync(contractSrc, destContract);
+    const indexPath = path.join(contractsDir, 'INDEX.md');
+    const indexLine = `- \`${todayStr()}\` · [${id}](./${id}.md)\n`;
+    if (!fs.existsSync(indexPath)) {
+      fs.writeFileSync(indexPath, `# Cross-Domain Contracts Index\n\n${indexLine}`, 'utf8');
+    } else if (!fs.readFileSync(indexPath, 'utf8').includes(`${id}.md`)) {
+      fs.appendFileSync(indexPath, indexLine, 'utf8');
+    }
+    archivedContract = `specs/_contracts/${id}.md`;
+  }
+
+  const archiveDest = path.join(ws.workspaceDir, 'changes', 'archive', id);
+  ensureDir(path.dirname(archiveDest));
+  if (fs.existsSync(archiveDest)) fail(`Archive target already exists: ${archiveDest}`);
+  fs.renameSync(dir, archiveDest);
+
+  console.log(`${c('green', 'Archived Change:')} ${c('bold', id)}`);
+  console.log(`  Moved to: ${archiveDest}`);
+  if (mergedSpecs.length) console.log(`  Merged Specs: ${mergedSpecs.join(', ')}`);
+  if (archivedContract) console.log(`  Contract Snapshot: ${archivedContract}`);
+  console.log(`\nNext (5-min Retro): 如本次有踩坑教训，提炼 1 条原子规则反哺至对应端 rules.md 并运行 \`vibe doctor\`。`);
+}
+
+function cmdExport(positional, flags) {
+  const dest = positional[0];
+  if (!dest) fail('Usage: vibe export <dest-dir> [--force]');
+  const destAbs = path.resolve(dest);
+  if (fs.existsSync(destAbs) && !flags.force && fs.readdirSync(destAbs).length > 0) {
+    fail(`Destination directory is not empty: ${destAbs} (use --force to overwrite)`);
+  }
+  copyDirRecursive(KIT_DIR, destAbs, { force: true });
+  const binDest = path.join(destAbs, 'bin', 'vibe');
+  if (fs.existsSync(binDest)) fs.chmodSync(binDest, 0o755);
+
+  console.log(`${c('green', 'Exported standalone Vibe Workflow Kit to:')} ${destAbs}`);
+  console.log(`\nReuse in ANY project:`);
+  console.log(`  ${c('cyan', `${binDest} init /path/to/your-project --auto`)}`);
+}
+
+// ---------------------------------------------------------------------------
+// Entrypoint
+// ---------------------------------------------------------------------------
+
+const [cmd, ...rest] = process.argv.slice(2);
+const { positional, flags } = parseArgs(rest);
+
+switch (cmd) {
+  case undefined:
+  case 'help':
+  case '-h':
+  case '--help':
+    cmdHelp();
+    break;
+  case '-v':
+  case '--version':
+    console.log(`vibe v${VERSION}`);
+    break;
+  case 'packs':
+    cmdPacks();
+    break;
+  case 'init':
+    cmdInit(positional, flags);
+    break;
+  case 'sync-packs':
+    cmdSyncPacks(flags);
+    break;
+  case 'doctor':
+    cmdDoctor(flags);
+    break;
+  case 'new':
+    cmdNew(positional, flags);
+    break;
+  case 'status':
+    cmdStatus(flags);
+    break;
+  case 'context':
+    cmdContext(positional, flags);
+    break;
+  case 'diff-check':
+    cmdDiffCheck(positional, flags);
+    break;
+  case 'verify':
+    cmdVerify(positional, flags);
+    break;
+  case 'archive':
+    cmdArchive(positional, flags);
+    break;
+  case 'export':
+    cmdExport(positional, flags);
+    break;
+  default:
+    fail(`Unknown command "${cmd}". Run \`vibe help\` for usage.`);
+}

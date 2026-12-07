@@ -1,0 +1,16 @@
+id: "backend-node"
+name: "Node.js 后端 (TypeScript)"
+category: "backend"
+default_stack: "Node.js + TypeScript + NestJS/Express/Fastify + Prisma/Drizzle"
+verify_commands:
+  - "npm run typecheck"
+  - "npm run build"
+  - "npm test"
+high_risk_patterns:
+  - "prisma/migrations/"
+  - "drizzle/"
+  - "auth/"
+  - "middleware/"
+  - "payment"
+  - "webhook"
+  - ".env"

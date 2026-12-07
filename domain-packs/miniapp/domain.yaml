@@ -1,0 +1,14 @@
+id: "miniapp"
+name: "小程序 (微信原生 / UniApp / Taro)"
+category: "miniapp"
+default_stack: "微信小程序原生 / UniApp (Vue 3) / Taro (React)"
+verify_commands:
+  - "npm run build:mp-weixin"
+high_risk_patterns:
+  - "app.json"
+  - "pages.json"
+  - "manifest.json"
+  - "project.config.json"
+  - "utils/request"
+  - "store/"
+  - "pay"

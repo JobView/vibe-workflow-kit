@@ -1,0 +1,13 @@
+id: "generic"
+name: "通用端模板 (Go / Python / Rust / Infra / 其他)"
+category: "generic"
+default_stack: "<!-- TODO: 填写本端锁定技术栈 -->"
+verify_commands:
+  - "echo 'TODO: configure verify command in domains/<alias>/domain.yaml'"
+high_risk_patterns:
+  - "auth"
+  - "security"
+  - "migration"
+  - "deploy"
+  - "Dockerfile"
+  - ".env"

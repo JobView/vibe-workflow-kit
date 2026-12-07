@@ -1,0 +1,8 @@
+---
+description: Universal Vibe Coding workflow router (points to single source of truth)
+alwaysApply: true
+---
+
+Read `{{AGENTS_PATH}}` first before planning or editing any file.
+Follow its S/M/L workflow gates, load ONLY the involved domain rules, and update `handoff.md` before ending a session.
+Do NOT duplicate project rules here.
