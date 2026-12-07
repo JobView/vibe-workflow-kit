@@ -1,7 +1,14 @@
 id: "backend-springboot"
 name: "Spring Boot 后端 (Kotlin / Java)"
 category: "backend"
-default_stack: "Spring Boot 3 + Kotlin/Java + Gradle/Maven + MyBatis-Plus/JPA + Flyway"
+default_stack: "Spring Boot 3 + Kotlin/Java 21 + Gradle/Maven + MyBatis-Plus/JPA + Flyway"
+starter_template: ""
+capabilities:
+  - "server-database"
+  - "server-redis"
+  - "server-api-security"
+  - "server-observability"
+  - "server-async-mq"
 verify_commands:
   - "./gradlew compileKotlin"
   - "./gradlew test"

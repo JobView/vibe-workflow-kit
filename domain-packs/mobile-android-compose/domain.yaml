@@ -1,12 +1,18 @@
 id: "mobile-android-compose"
 name: "Android 原生移动端 (Kotlin + Jetpack Compose)"
 category: "mobile"
-default_stack: "Kotlin + Jetpack Compose + Coroutines/Flow + Retrofit/OkHttp + Gradle"
+default_stack: "Kotlin + Jetpack Compose + Navigation 3 + Coroutines/Flow + Retrofit/OkHttp + Gradle"
+starter_template: ""
+capabilities:
+  - "mobile-ui-nav"
+  - "mobile-network-offline"
+  - "mobile-release-device"
 verify_commands:
   - "./gradlew :app:compileDebugKotlin"
   - "./gradlew :app:testDebugUnitTest"
 high_risk_patterns:
   - "AndroidManifest.xml"
+  - "release-config.yaml"
   - "build.gradle"
   - "libs.versions.toml"
   - "proguard-rules.pro"

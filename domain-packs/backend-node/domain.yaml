@@ -1,7 +1,14 @@
 id: "backend-node"
 name: "Node.js 后端 (TypeScript)"
 category: "backend"
-default_stack: "Node.js + TypeScript + NestJS/Express/Fastify + Prisma/Drizzle"
+default_stack: "Node.js + TypeScript + NestJS/Fastify/Express + Prisma/Drizzle + Zod"
+starter_template: ""
+capabilities:
+  - "server-database"
+  - "server-redis"
+  - "server-api-security"
+  - "server-observability"
+  - "server-async-mq"
 verify_commands:
   - "npm run typecheck"
   - "npm run build"

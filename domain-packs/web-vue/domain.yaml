@@ -2,6 +2,9 @@ id: "web-vue"
 name: "Vue 3 前端 / 管理端 (Vite + TypeScript)"
 category: "frontend"
 default_stack: "Vue 3 + Vite + TypeScript + Pinia + Element Plus / Ant Design Vue"
+starter_template: ""
+capabilities:
+  - "client-web-quality"
 verify_commands:
   - "npm run build"
 high_risk_patterns:

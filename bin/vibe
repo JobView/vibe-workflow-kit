@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -427,11 +427,33 @@ function loadWorkspace(projectRoot, workspaceDir) {
       path: meta.path || alias,
       domainDir,
       rulesPath: path.join(domainDir, 'rules.md'),
+      patternsPath: path.join(domainDir, 'patterns.md'),
       verifyChecklistPath: path.join(domainDir, 'verify-checklist.md'),
       meta: domainMeta,
     };
   }
   return { projectRoot, workspaceDir, config, domains };
+}
+
+function getAvailableCapabilities() {
+  const capsDir = path.join(KIT_DIR, 'capabilities');
+  if (!fs.existsSync(capsDir)) return {};
+  const result = {};
+  for (const entry of fs.readdirSync(capsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const id = entry.name.replace(/\.md$/, '');
+    const filePath = path.join(capsDir, entry.name);
+    const text = fs.readFileSync(filePath, 'utf8');
+    const titleMatch = text.match(/^#\s+(.+)$/m);
+    const triggerMatch = text.match(/\*\*触发时机\*\*：([^\n]+)/);
+    result[id] = {
+      id,
+      filePath,
+      title: titleMatch ? titleMatch[1].replace(/^Capability:\s*`[^`]+`\s*—\s*/, '').trim() : id,
+      trigger: triggerMatch ? triggerMatch[1].trim() : '',
+    };
+  }
+  return result;
 }
 
 function getAvailablePacks() {
@@ -630,16 +652,17 @@ function cmdHelp() {
 
 ${c('cyan', 'Usage:')}
   vibe packs                                           列出所有预置垂直端能力包 (9 套主流栈)
+  vibe caps                                            列出所有跨端公共垂直能力卡 (数据库/Redis/安全/移动端等)
   vibe init [target-dir] --auto [options]              自动探测目录技术栈并初始化控制面
   vibe init [target-dir] --domains <spec> [options]    手动指定端映射并初始化控制面
   vibe doctor                                          体检工作区健康度与文档行预算
   vibe new <slug> --size <S|M|L> --domains <d1,d2>     按分级创建变更包并自动装配范围与校验命令
   vibe status                                          查看所有进行中变更的切片进度与验收状态
-  vibe context <change-id> [--domain <d>]              生成跨 AI 工具最小上下文加载清单 (10 秒接力)
+  vibe context <change-id> [options]                   生成跨 AI 工具最小上下文清单 (--domain / --cap / --patterns)
   vibe diff-check <change-id> [--base <ref>]           比对工作区(及相对基线)改动与边界/禁改区/高危路径
   vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
   vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
-  vibe sync-packs [--force]                            同步最新验收清单基线 (绝不覆盖项目定制规则与规格)
+  vibe sync-packs [--force]                            同步最新验收清单与黄金范例 (绝不覆盖项目定制规则)
   vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
 
 ${c('cyan', 'Init Options:')}
@@ -660,9 +683,21 @@ function cmdPacks() {
   for (const p of Object.values(packs)) {
     console.log(`  ${c('cyan', p.id.padEnd(24))} ${c('bold', p.name || '')}`);
     console.log(`    ${c('dim', `stack: ${p.default_stack || '-'}`)}`);
+    const caps = Array.isArray(p.capabilities) && p.capabilities.length ? p.capabilities.join(', ') : '(none)';
+    console.log(`    ${c('dim', `caps:  ${caps}`)}`);
     const cmds = Array.isArray(p.verify_commands) ? p.verify_commands.join(' && ') : '-';
     console.log(`    ${c('dim', `verify: ${cmds}`)}`);
   }
+}
+
+function cmdCaps() {
+  const caps = getAvailableCapabilities();
+  console.log(c('bold', `Available Shared Vertical Capabilities (${Object.keys(caps).length}):\n`));
+  for (const cap of Object.values(caps)) {
+    console.log(`  ${c('cyan', cap.id.padEnd(26))} ${c('bold', cap.title)}`);
+    if (cap.trigger) console.log(`    ${c('dim', `when: ${cap.trigger}`)}`);
+  }
+  console.log(`\nUsage: ${c('cyan', 'vibe context <change-id> --cap server-database,server-redis')}`);
 }
 
 function cmdInit(positional, flags) {
@@ -816,16 +851,17 @@ function cmdSyncPacks(flags) {
       console.log(`  ${c('yellow', '[SKIP]')} ${dom.alias}: unknown pack "${dom.pack}"`);
       continue;
     }
-    const checklistSrc = path.join(packObj.dir, 'verify-checklist.md');
-    const checklistDest = dom.verifyChecklistPath;
-    if (fs.existsSync(checklistSrc)) {
-      if (force || !fs.existsSync(checklistDest)) {
-        fs.copyFileSync(checklistSrc, checklistDest);
-        console.log(`  ${c('green', '[UPDATED]')} ${dom.alias}: verify-checklist.md (${dom.pack})`);
+    for (const fileName of ['verify-checklist.md', 'patterns.md']) {
+      const src = path.join(packObj.dir, fileName);
+      const dest = path.join(dom.domainDir, fileName);
+      if (!fs.existsSync(src)) continue;
+      if (force || !fs.existsSync(dest)) {
+        fs.copyFileSync(src, dest);
+        console.log(`  ${c('green', '[UPDATED]')} ${dom.alias}: ${fileName} (${dom.pack})`);
       } else {
-        const same = fs.readFileSync(checklistSrc, 'utf8') === fs.readFileSync(checklistDest, 'utf8');
+        const same = fs.readFileSync(src, 'utf8') === fs.readFileSync(dest, 'utf8');
         console.log(
-          `  ${same ? c('dim', '[UP-TO-DATE]') : c('cyan', '[DIFF]')} ${dom.alias}: verify-checklist.md ${same ? '' : '(pass --force to update)'}`
+          `  ${same ? c('dim', '[UP-TO-DATE]') : c('cyan', '[DIFF]')} ${dom.alias}: ${fileName} ${same ? '' : '(pass --force to update)'}`
         );
       }
     }
@@ -871,6 +907,7 @@ function cmdDoctor(flags) {
   const domainEntries = Object.values(ws.domains);
   if (domainEntries.length === 0) warn('No domains registered in config.yaml');
 
+  const availableCaps = getAvailableCapabilities();
   for (const d of domainEntries) {
     const codeAbs = path.resolve(ws.projectRoot, d.path);
     if (fs.existsSync(codeAbs)) ok(`Domain "${d.alias}" code path exists: ${d.path}`);
@@ -886,6 +923,13 @@ function cmdDoctor(flags) {
 
     if (fs.existsSync(d.verifyChecklistPath)) ok(`Domain "${d.alias}" verify-checklist.md present`);
     else err(`Domain "${d.alias}" missing verify-checklist.md`);
+
+    const declaredCaps = Array.isArray(d.meta.capabilities) ? d.meta.capabilities : [];
+    for (const capId of declaredCaps) {
+      if (!availableCaps[capId]) {
+        warn(`Domain "${d.alias}" declares unknown capability "${capId}"`);
+      }
+    }
   }
 
   const changesDir = path.join(ws.workspaceDir, 'changes');
@@ -1075,13 +1119,54 @@ function cmdContext(positional, flags) {
   pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC) 与 Non-Goals');
   pushIfExists(path.join(dir, 'design.md'), '复用清单与公共模块影响面');
 
+  const availableCaps = getAvailableCapabilities();
+  const packs = getAvailablePacks();
+  const includePatterns = Boolean(flags.patterns) || size === 'L';
+  const suggestedCaps = new Set();
+
   for (const d of targetDomains) {
     const dom = ws.domains[d];
     if (!dom) continue;
     pushIfExists(dom.rulesPath, `[${d}] 本端垂直规范（仅加载涉及端）`);
     pushIfExists(dom.verifyChecklistPath, `[${d}] 本端验收门禁`);
+    if (includePatterns) {
+      if (fs.existsSync(dom.patternsPath)) {
+        pushIfExists(dom.patternsPath, `[${d}] 本端目录树与黄金代码范例`);
+      } else if (packs[dom.pack] && fs.existsSync(path.join(packs[dom.pack].dir, 'patterns.md'))) {
+        readOrder.push({
+          file: path.join(packs[dom.pack].dir, 'patterns.md'),
+          note: `[${d}] 本端目录树与黄金代码范例（套件全局）`,
+        });
+      }
+    }
     const localAgents = path.resolve(ws.projectRoot, dom.path, 'AGENTS.md');
     pushIfExists(localAgents, `[${d}] 代码目录级局部规范`);
+
+    const domCaps = Array.isArray(dom.meta.capabilities)
+      ? dom.meta.capabilities
+      : Array.isArray(packs[dom.pack]?.capabilities)
+        ? packs[dom.pack].capabilities
+        : [];
+    for (const cid of domCaps) suggestedCaps.add(cid);
+  }
+
+  // Mount requested shared vertical capability cards on demand
+  const requestedCaps = flags.cap
+    ? flags.cap === 'all'
+      ? Array.from(suggestedCaps)
+      : String(flags.cap)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+    : [];
+
+  for (const capId of requestedCaps) {
+    const capObj = availableCaps[capId];
+    if (!capObj) fail(`Unknown capability "${capId}". Run \`vibe caps\` to list available capabilities.`);
+    readOrder.push({
+      file: capObj.filePath,
+      note: `[capability] ${capObj.title}`,
+    });
   }
 
   console.log(c('bold', `Context Manifest for ${id} (Size: ${size}, Domains: ${targetDomains.join(', ')})`));
@@ -1089,6 +1174,13 @@ function cmdContext(positional, flags) {
   readOrder.forEach((item, idx) => {
     console.log(`  ${idx + 1}. ${c('cyan', item.file)}  ${c('dim', `— ${item.note}`)}`);
   });
+
+  if (suggestedCaps.size > 0 && requestedCaps.length === 0) {
+    const listStr = Array.from(suggestedCaps).join(',');
+    console.log(`\n${c('yellow', '按需挂载公共垂直能力卡（命中 DB/Redis/安全/导航/发版时追加加载）：')}`);
+    console.log(`  可用能力卡: ${listStr}`);
+    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap <cap1,cap2> [--patterns]`)}`);
+  }
 
   console.log(`\n${c('bold', '跨 AI 工具一键接力口令（复制到任意工具即可继续）：')}`);
   console.log(
@@ -1339,6 +1431,9 @@ switch (cmd) {
     break;
   case 'packs':
     cmdPacks();
+    break;
+  case 'caps':
+    cmdCaps();
     break;
   case 'init':
     cmdInit(positional, flags);

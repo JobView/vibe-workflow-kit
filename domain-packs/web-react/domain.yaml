@@ -2,6 +2,9 @@ id: "web-react"
 name: "React / Next.js 前端 (TypeScript)"
 category: "frontend"
 default_stack: "React 18/19 + Next.js/Vite + TypeScript + Tailwind/CSS Modules + Zustand/TanStack Query"
+starter_template: ""
+capabilities:
+  - "client-web-quality"
 verify_commands:
   - "npx tsc --noEmit"
   - "npm run build"

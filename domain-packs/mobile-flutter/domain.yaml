@@ -1,7 +1,12 @@
 id: "mobile-flutter"
-name: "Flutter 移动端 (Dart)"
+name: "Flutter 移动端 (Dart + Riverpod + Freezed)"
 category: "mobile"
-default_stack: "Flutter + Dart + GetX/Riverpod/BLoC + Dio"
+default_stack: "Flutter + Dart + Riverpod (Codegen) + Freezed + GoRouter + Dio"
+starter_template: ""
+capabilities:
+  - "mobile-ui-nav"
+  - "mobile-network-offline"
+  - "mobile-release-device"
 verify_commands:
   - "flutter analyze"
   - "flutter test"
@@ -9,6 +14,6 @@ high_risk_patterns:
   - "pubspec.yaml"
   - "android/app/src/main/AndroidManifest.xml"
   - "ios/Runner/Info.plist"
-  - "routes/"
+  - "router/"
   - "network/"
   - "auth/"

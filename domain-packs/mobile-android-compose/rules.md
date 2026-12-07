@@ -1,24 +1,20 @@
-# Android 原生垂直规范（Kotlin + Jetpack Compose）
+# Android 原生专属规范（Kotlin + Jetpack Compose）
 
-> **篇幅预算**：≤ 120 行。改 Android 原生代码前必须加载本文件；项目定制条款追加至第 6 节。
+> **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile-ui-nav`、`mobile-network-offline`、`mobile-release-device`；标准目录树与黄金样板见 `patterns.md`。
 
-## 1. 单一 UI 底座与设计令牌零裸值
-- **一条脚手架、一条标题栏、一套 Loading、一套转场**：所有页面走项目唯一脚手架与标题栏，差异通过能力参数扩展，**严禁另造平行脚手架或直接混用样式冲突的原生控件**（如裸 M3 `TopAppBar` / `CircularProgressIndicator` / `NavigationBar`）。
-- **页面文件零裸 hex、零裸尺寸**：颜色、字体、尺寸全部取自项目设计令牌（Colors / Text / Dimens），不要盲目套用行高/阴影与设计稿不一致的默认主题值。
+## 1. Compose UDF 与重组纪律
+- UI State 收敛为不可变 `data class` + `StateFlow`，严禁在 `@Composable` 函数体内直接发起网络/数据库 IO 或修改可变全局变量。
+- 副作用使用 `LaunchedEffect` / `DisposableEffect` 并传稳定 key；`LazyColumn` 列表项必须提供稳定 `key` 防错位与过度重组。
+- 严禁直接使用与项目设计系统冲突的裸 M3 控件（如裸 `TopAppBar` / `CircularProgressIndicator` / `NavigationBar`），页面内严禁重复调用 `statusBarsPadding()`（归标题栏管）。
 
-## 2. 导航栈硬边界（根返回栈 vs Tab 子栈）
-- **二级详情页一律挂载根返回栈**（进入后底栏自动消失），底部 Tab 子栈仅承载 Tab 根页，严禁把二级页错挂进 Tab 子栈。
-- 多 Tab 子栈状态必须显式逐个声明（如 `rememberNavBackStack`），**严禁在循环或条件分支（`when`/`if`）中创建 `remember` 子栈状态**，且各子栈使用独立保存器。
-- 页面转场统一走全局定义，单页例外仅通过 entry metadata 覆盖，禁止页面各自手写 `transitionSpec`。
+## 2. Navigation 3 / 多 Tab 返回栈硬坑
+- 多个 Tab 子栈必须**显式逐个无条件声明** `rememberNavBackStack`，**严禁放进 `for` 循环、`associateWith` 或 `when`/`if` 条件分支**（`remember` 槽位撞键会导致状态串乱），且每条子栈独立持有一套 `SaveableStateHolder` + `ViewModelStore` decorator。
+- Navigation 3 Route 必须标注 `@Serializable` 支持进程重建恢复；单页转场例外通过 entry metadata 覆盖，禁止页面手写全局转场。
 
-## 3. 单向数据流与全生命周期强类型契约
-- UI State 收敛为不可变 `data class` + `StateFlow`，严禁在 `@Composable` 内直发网络/IO；副作用使用 `LaunchedEffect` / `DisposableEffect` 并传稳定 key。
-- **全生命周期严禁动态 `Map<String, Any?>`**（包括 Retrofit `@Body` / `@QueryMap` / 嵌套字段 / 响应泛型，防 `validateResolvableType` 反射崩溃）；**Repository 层严禁 `(res["x"] as? Number)` 裸强转**，全部收敛至强类型 Request/Response DTO 并严格对齐 `contract.md`。
-- 严禁吞掉协程 `CancellationException`，严禁主线程阻塞 IO；新增序列化 DTO 确认具备混淆保留规则（`@Keep` / `@Serializable` / ProGuard）。
+## 3. 协程、Retrofit 与混淆红线
+- **严禁捕获 `CancellationException` 后吞掉不重抛**；严禁在主线程执行阻塞 IO。
+- **严禁在 Retrofit `@Body` / `@QueryMap` / 嵌套字段 / 响应泛型使用动态 `Map<String, Any?>`**（触发 `validateResolvableType` 反射崩溃）；新增序列化 DTO 必须确保具备 `@Keep` / `@Serializable` / ProGuard 混淆保留规则。
+- 表单页合理使用 `imePadding()`；真机自动化测试前注意安全输入法会致截屏 0 字节、需确认焦点窗口为自身包名。
 
-## 4. 构建配置与真机回归边界
-- 签名口令独立于构建脚本（如 `keystore.properties`），版本号/包名收敛在单一声明式配置；改动 `AndroidManifest.xml`、依赖、`proguard-rules.pro` 须先获批。
-- **日常开发默认 `./gradlew :app:compileDebugKotlin` + 单测（编译通过 ≠ 真机验收通过）**；涉及脚手架/导航改动必须安排**全 Tab 切换 + 二级页进出 + 切回状态保留**真机回归；未真机实测项必须写入 `verify.md`“尚未验证清单”。
-
-## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
-- <!-- TODO: 补充唯一脚手架/标题栏/Loading/设计令牌路径、Navigation 版本与真机验证注意项 -->
+## 4. 项目定制条款（按需补充，严控总长 ≤ 120 行）
+- <!-- TODO: 补充唯一脚手架/标题栏/Loading/设计令牌路径、Gradle 模块名与真机调试注意项 -->
