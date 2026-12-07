@@ -1,4 +1,4 @@
-# Capability: `server-observability` — 服务端日志分级、性能与可观测性准则
+# Capability: `server/observability` — 服务端日志分级、性能与可观测性准则
 
 > **适用端**：Java/Spring Boot、Node.js、Go 等全部服务端。**触发时机**：编写日志、异常处理、批量查询接口或排查性能/告警误报时加载。
 

@@ -4,7 +4,7 @@ category: "miniapp"
 default_stack: "微信小程序原生 / UniApp (Vue 3) / Taro (React)"
 starter_template: ""
 capabilities:
-  - "client-web-quality"
+  - "client/web-quality"
 verify_commands:
   - "npm run build:mp-weixin"
 high_risk_patterns:

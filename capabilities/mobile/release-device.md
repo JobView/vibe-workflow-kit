@@ -1,4 +1,4 @@
-# Capability: `mobile-release-device` — 移动端构建签名、隐私合规与真机验收准则
+# Capability: `mobile/release-device` — 移动端构建签名、隐私合规与真机验收准则
 
 > **适用端**：Android Compose、Flutter、iOS 原生。**触发时机**：改动构建脚本、签名配置、权限隐私、原生能力或准备打包验收时加载。
 

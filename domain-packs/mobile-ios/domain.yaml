@@ -4,9 +4,9 @@ category: "mobile"
 default_stack: "Swift 5.9/6 + SwiftUI/UIKit + async/await + SPM/CocoaPods + Xcode"
 starter_template: ""
 capabilities:
-  - "mobile-ui-nav"
-  - "mobile-network-offline"
-  - "mobile-release-device"
+  - "mobile/ui-nav"
+  - "mobile/network-offline"
+  - "mobile/release-device"
 verify_commands:
   - "xcodebuild -version"
 high_risk_patterns:

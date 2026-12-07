@@ -4,9 +4,9 @@ category: "mobile"
 default_stack: "Kotlin + Jetpack Compose + Navigation 3 + Coroutines/Flow + Retrofit/OkHttp + Gradle"
 starter_template: ""
 capabilities:
-  - "mobile-ui-nav"
-  - "mobile-network-offline"
-  - "mobile-release-device"
+  - "mobile/ui-nav"
+  - "mobile/network-offline"
+  - "mobile/release-device"
 verify_commands:
   - "./gradlew :app:compileDebugKotlin"
   - "./gradlew :app:testDebugUnitTest"

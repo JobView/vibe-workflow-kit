@@ -1,4 +1,4 @@
-# Capability: `server-database` — 服务端数据库设计与迁移准则
+# Capability: `server/database` — 服务端数据库设计与迁移准则
 
 > **适用端**：Java/Spring Boot、Node.js、Go 等全部服务端。**触发时机**：建表、改表、加索引、写复杂 SQL、编写数据库迁移脚本时加载。
 

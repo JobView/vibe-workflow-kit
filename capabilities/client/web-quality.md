@@ -1,4 +1,4 @@
-# Capability: `client-web-quality` — Web / 管理端 / 小程序质量、环境防串味与联调准则
+# Capability: `client/web-quality` — Web / 管理端 / 小程序质量、环境防串味与联调准则
 
 > **适用端**：Vue 3、React/Next.js、小程序（微信原生 / UniApp / Taro）。**触发时机**：联调复杂交互、配置构建发版环境、排查前端日志或执行浏览器验收时加载。
 

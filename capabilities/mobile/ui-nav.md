@@ -1,4 +1,4 @@
-# Capability: `mobile-ui-nav` — 移动端单一 UI 底座、设计令牌与导航栈准则
+# Capability: `mobile/ui-nav` — 移动端单一 UI 底座、设计令牌与导航栈准则
 
 > **适用端**：Android Compose、Flutter、iOS 原生。**触发时机**：新建页面、改造导航/底栏、封装公共组件或调整主题样式时加载。
 

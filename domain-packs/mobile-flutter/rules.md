@@ -1,6 +1,6 @@
 # Flutter 移动端专属规范（Dart + Riverpod + Freezed）
 
-> **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile-ui-nav`、`mobile-network-offline`、`mobile-release-device`；标准目录树与黄金样板见 `patterns.md`。
+> **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile/ui-nav`、`mobile/network-offline`、`mobile/release-device`；标准目录树与黄金样板见 `patterns.md`。
 
 ## 1. 状态管理与不可变模型锁死（Riverpod + Freezed）
 - **状态管理唯一锁死 `Riverpod`（优先 `@riverpod` 注解代码生成）**，严禁引入或混用 GetX / Provider / BLoC；**严禁使用已淘汰的 `StateNotifierProvider` 写新逻辑**，一律使用 `Notifier` / `AsyncNotifier`。

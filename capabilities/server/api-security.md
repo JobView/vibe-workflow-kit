@@ -1,4 +1,4 @@
-# Capability: `server-api-security` — 服务端契约、权限与外部依赖韧性准则
+# Capability: `server/api-security` — 服务端契约、权限与外部依赖韧性准则
 
 > **适用端**：Java/Spring Boot、Node.js、Go 等全部服务端。**触发时机**：设计对外 API、权限/多租户校验、资金/回调或集成第三方 HTTP/SDK 时加载。
 

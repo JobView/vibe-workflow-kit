@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -435,25 +435,94 @@ function loadWorkspace(projectRoot, workspaceDir) {
   return { projectRoot, workspaceDir, config, domains };
 }
 
+const CAPABILITY_CATEGORY_LABELS = {
+  server: '服务端技术垂直能力 (Java / Node / Go 等共用)',
+  mobile: '移动端技术垂直能力 (Android Compose / Flutter / iOS 共用)',
+  client: 'Web / 管理端 / 小程序技术垂直能力',
+  feature: '跨端业务功能能力 (支付 / 多租户 / 文件 / AI 等)',
+};
+
 function getAvailableCapabilities() {
   const capsDir = path.join(KIT_DIR, 'capabilities');
-  if (!fs.existsSync(capsDir)) return {};
-  const result = {};
+  const byId = {};
+  const categories = {};
+  if (!fs.existsSync(capsDir)) return { byId, categories };
+
   for (const entry of fs.readdirSync(capsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-    const id = entry.name.replace(/\.md$/, '');
-    const filePath = path.join(capsDir, entry.name);
-    const text = fs.readFileSync(filePath, 'utf8');
-    const titleMatch = text.match(/^#\s+(.+)$/m);
-    const triggerMatch = text.match(/\*\*触发时机\*\*：([^\n]+)/);
-    result[id] = {
-      id,
-      filePath,
-      title: titleMatch ? titleMatch[1].replace(/^Capability:\s*`[^`]+`\s*—\s*/, '').trim() : id,
-      trigger: triggerMatch ? triggerMatch[1].trim() : '',
-    };
+    if (entry.isDirectory() && !entry.name.startsWith('.')) {
+      const cat = entry.name;
+      categories[cat] = [];
+      const catDir = path.join(capsDir, cat);
+      for (const file of fs.readdirSync(catDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!file.isFile() || !file.name.endsWith('.md') || file.name.toLowerCase() === 'readme.md') continue;
+        const name = file.name.replace(/\.md$/, '');
+        const id = `${cat}/${name}`;
+        const filePath = path.join(catDir, file.name);
+        const text = fs.readFileSync(filePath, 'utf8');
+        const titleMatch = text.match(/^#\s+(.+)$/m);
+        const triggerMatch = text.match(/\*\*触发时机\*\*：([^\n]+)/);
+        const item = {
+          id,
+          category: cat,
+          name,
+          filePath,
+          title: titleMatch ? titleMatch[1].replace(/^Capability:\s*`[^`]+`\s*—\s*/, '').trim() : id,
+          trigger: triggerMatch ? triggerMatch[1].trim() : '',
+        };
+        byId[id] = item;
+        categories[cat].push(item);
+      }
+    }
   }
-  return result;
+  return { byId, categories };
+}
+
+function resolveCapabilityTokens(tokens, capIndex) {
+  const { byId, categories } = capIndex;
+  const resolved = [];
+  const seen = new Set();
+  const pushUnique = (item) => {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      resolved.push(item);
+    }
+  };
+
+  for (const raw of tokens) {
+    const token = raw.trim();
+    if (!token) continue;
+    // 1. Exact canonical <category>/<name>
+    if (byId[token]) {
+      pushUnique(byId[token]);
+      continue;
+    }
+    // 2. Category wildcard: server/* or server
+    const catName = token.endsWith('/*') ? token.slice(0, -2) : token;
+    if (categories[catName]) {
+      for (const item of categories[catName]) pushUnique(item);
+      continue;
+    }
+    // 3. Backward-compatible hyphen form: server-database -> server/database
+    const dashIdx = token.indexOf('-');
+    if (dashIdx > 0) {
+      const legacyId = `${token.slice(0, dashIdx)}/${token.slice(dashIdx + 1)}`;
+      if (byId[legacyId]) {
+        pushUnique(byId[legacyId]);
+        continue;
+      }
+    }
+    // 4. Unique short name match (e.g. database -> server/database)
+    const shortMatches = Object.values(byId).filter((c) => c.name === token);
+    if (shortMatches.length === 1) {
+      pushUnique(shortMatches[0]);
+      continue;
+    }
+    if (shortMatches.length > 1) {
+      fail(`Ambiguous capability "${token}". Use full ID: ${shortMatches.map((m) => m.id).join(', ')}`);
+    }
+    fail(`Unknown capability "${token}". Run \`vibe caps\` to list available capabilities.`);
+  }
+  return resolved;
 }
 
 function getAvailablePacks() {
@@ -652,7 +721,7 @@ function cmdHelp() {
 
 ${c('cyan', 'Usage:')}
   vibe packs                                           列出所有预置垂直端能力包 (9 套主流栈)
-  vibe caps                                            列出所有跨端公共垂直能力卡 (数据库/Redis/安全/移动端等)
+  vibe caps [--category <cat>]                         按分类列出公共能力卡 (server/mobile/client/feature 等)
   vibe init [target-dir] --auto [options]              自动探测目录技术栈并初始化控制面
   vibe init [target-dir] --domains <spec> [options]    手动指定端映射并初始化控制面
   vibe doctor                                          体检工作区健康度与文档行预算
@@ -690,14 +759,33 @@ function cmdPacks() {
   }
 }
 
-function cmdCaps() {
-  const caps = getAvailableCapabilities();
-  console.log(c('bold', `Available Shared Vertical Capabilities (${Object.keys(caps).length}):\n`));
-  for (const cap of Object.values(caps)) {
-    console.log(`  ${c('cyan', cap.id.padEnd(26))} ${c('bold', cap.title)}`);
-    if (cap.trigger) console.log(`    ${c('dim', `when: ${cap.trigger}`)}`);
+function cmdCaps(flags) {
+  const { byId, categories } = getAvailableCapabilities();
+  const filterCat = flags.category ? String(flags.category).trim() : null;
+  const catNames = filterCat ? [filterCat] : Object.keys(categories);
+
+  if (filterCat && !categories[filterCat]) {
+    fail(`Unknown capability category "${filterCat}". Available: ${Object.keys(categories).join(', ')}`);
   }
-  console.log(`\nUsage: ${c('cyan', 'vibe context <change-id> --cap server-database,server-redis')}`);
+
+  const totalCount = filterCat ? categories[filterCat].length : Object.keys(byId).length;
+  console.log(c('bold', `Available Shared Capabilities (${totalCount} card(s) across ${catNames.length} category/categories):\n`));
+
+  for (const cat of catNames) {
+    const items = categories[cat] || [];
+    const desc = CAPABILITY_CATEGORY_LABELS[cat] || `自定义分类 (${cat}/)`;
+    console.log(`${c('yellow', `[${cat}/]`)} ${c('bold', desc)} ${c('dim', `(${items.length})`)}`);
+    if (items.length === 0) {
+      console.log(`  ${c('dim', `(暂无卡片 — 放入 capabilities/${cat}/<name>.md 即可自动生效)`)}`);
+    } else {
+      for (const cap of items) {
+        console.log(`  ${c('cyan', cap.id.padEnd(26))} ${cap.title}`);
+        if (cap.trigger) console.log(`    ${c('dim', `when: ${cap.trigger}`)}`);
+      }
+    }
+    console.log('');
+  }
+  console.log(`Usage: ${c('cyan', 'vibe context <change-id> --cap server/database,server/redis')}  (or ${c('cyan', '--cap server')} for a whole category)`);
 }
 
 function cmdInit(positional, flags) {
@@ -907,7 +995,7 @@ function cmdDoctor(flags) {
   const domainEntries = Object.values(ws.domains);
   if (domainEntries.length === 0) warn('No domains registered in config.yaml');
 
-  const availableCaps = getAvailableCapabilities();
+  const capIndex = getAvailableCapabilities();
   for (const d of domainEntries) {
     const codeAbs = path.resolve(ws.projectRoot, d.path);
     if (fs.existsSync(codeAbs)) ok(`Domain "${d.alias}" code path exists: ${d.path}`);
@@ -926,7 +1014,7 @@ function cmdDoctor(flags) {
 
     const declaredCaps = Array.isArray(d.meta.capabilities) ? d.meta.capabilities : [];
     for (const capId of declaredCaps) {
-      if (!availableCaps[capId]) {
+      if (!capIndex.byId[capId]) {
         warn(`Domain "${d.alias}" declares unknown capability "${capId}"`);
       }
     }
@@ -1119,7 +1207,7 @@ function cmdContext(positional, flags) {
   pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC) 与 Non-Goals');
   pushIfExists(path.join(dir, 'design.md'), '复用清单与公共模块影响面');
 
-  const availableCaps = getAvailableCapabilities();
+  const capIndex = getAvailableCapabilities();
   const packs = getAvailablePacks();
   const includePatterns = Boolean(flags.patterns) || size === 'L';
   const suggestedCaps = new Set();
@@ -1150,8 +1238,8 @@ function cmdContext(positional, flags) {
     for (const cid of domCaps) suggestedCaps.add(cid);
   }
 
-  // Mount requested shared vertical capability cards on demand
-  const requestedCaps = flags.cap
+  // Mount requested shared vertical/feature capability cards on demand
+  const rawCapTokens = flags.cap
     ? flags.cap === 'all'
       ? Array.from(suggestedCaps)
       : String(flags.cap)
@@ -1160,12 +1248,11 @@ function cmdContext(positional, flags) {
           .filter(Boolean)
     : [];
 
-  for (const capId of requestedCaps) {
-    const capObj = availableCaps[capId];
-    if (!capObj) fail(`Unknown capability "${capId}". Run \`vibe caps\` to list available capabilities.`);
+  const resolvedCaps = resolveCapabilityTokens(rawCapTokens, capIndex);
+  for (const capObj of resolvedCaps) {
     readOrder.push({
       file: capObj.filePath,
-      note: `[capability] ${capObj.title}`,
+      note: `[capability:${capObj.category}] ${capObj.title}`,
     });
   }
 
@@ -1175,11 +1262,11 @@ function cmdContext(positional, flags) {
     console.log(`  ${idx + 1}. ${c('cyan', item.file)}  ${c('dim', `— ${item.note}`)}`);
   });
 
-  if (suggestedCaps.size > 0 && requestedCaps.length === 0) {
+  if (suggestedCaps.size > 0 && resolvedCaps.length === 0) {
     const listStr = Array.from(suggestedCaps).join(',');
-    console.log(`\n${c('yellow', '按需挂载公共垂直能力卡（命中 DB/Redis/安全/导航/发版时追加加载）：')}`);
-    console.log(`  可用能力卡: ${listStr}`);
-    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap <cap1,cap2> [--patterns]`)}`);
+    console.log(`\n${c('yellow', '按需挂载公共能力卡（命中 DB/Redis/安全/导航/发版或跨端功能时追加加载）：')}`);
+    console.log(`  推荐能力卡: ${listStr}`);
+    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap server/database,server/redis [--patterns]`)}`);
   }
 
   console.log(`\n${c('bold', '跨 AI 工具一键接力口令（复制到任意工具即可继续）：')}`);
@@ -1433,7 +1520,7 @@ switch (cmd) {
     cmdPacks();
     break;
   case 'caps':
-    cmdCaps();
+    cmdCaps(flags);
     break;
   case 'init':
     cmdInit(positional, flags);

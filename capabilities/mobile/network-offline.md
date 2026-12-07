@@ -1,4 +1,4 @@
-# Capability: `mobile-network-offline` — 移动端网络契约、登录队列与加密存储准则
+# Capability: `mobile/network-offline` — 移动端网络契约、登录队列与加密存储准则
 
 > **适用端**：Android Compose、Flutter、iOS 原生。**触发时机**：对接新接口、改拦截器/Token 刷新、处理弱网缓存或本地存储时加载。
 

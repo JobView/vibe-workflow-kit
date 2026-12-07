@@ -1,4 +1,4 @@
-# Capability: `server-redis` — 服务端 Redis 缓存、锁与幂等准则
+# Capability: `server/redis` — 服务端 Redis 缓存、锁与幂等准则
 
 > **适用端**：Java/Spring Boot、Node.js、Go 等全部服务端。**触发时机**：新增缓存、分布式锁、限流计数、幂等防重或会话存储时加载。
 

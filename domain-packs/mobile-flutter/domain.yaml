@@ -4,9 +4,9 @@ category: "mobile"
 default_stack: "Flutter + Dart + Riverpod (Codegen) + Freezed + GoRouter + Dio"
 starter_template: ""
 capabilities:
-  - "mobile-ui-nav"
-  - "mobile-network-offline"
-  - "mobile-release-device"
+  - "mobile/ui-nav"
+  - "mobile/network-offline"
+  - "mobile/release-device"
 verify_commands:
   - "flutter analyze"
   - "flutter test"

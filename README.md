@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 两层可组合垂直架构（`v1.2.0`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 两层可组合垂直架构（`v1.3.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -14,16 +14,11 @@ vibe-workflow-kit/
 ├── bin/vibe               # 零依赖 Node ESM 本地 CLI（无需 npm install）
 ├── install.sh             # 一键全局软链安装/卸载脚本
 ├── skills/                # 8 个跨 AI 工具通用主干 Skill
-├── capabilities/          # 【第一层】9 张跨端公共垂直能力卡（改一处多端生效，按需挂载不撑爆上下文）
-│   ├── server-database.md        # 数据库设计指南 + 软删 + 注释 + Expand-Only 迁移 + SQL 防坑
-│   ├── server-redis.md           # Redis 命名空间 + TTL/雪崩/穿透/击穿 + Lua 分布式锁 + 双层幂等
-│   ├── server-api-security.md    # 强类型契约 + BOLA/多租户隔离 + 外部超时放事务外 + 回调验签
-│   ├── server-observability.md   # 两轴日志分级 + TraceID + N+1/GET禁写/selectAll 性能红线
-│   ├── server-async-mq.md        # 消费幂等 + 死信告警 + 定时任务分布式锁 + 优雅下线
-│   ├── mobile-ui-nav.md          # 单一 UI 底座 + 设计令牌零裸值 + 根栈/Tab 子栈边界
-│   ├── mobile-network-offline.md # 全链路强类型 DTO + Single-Flight 401 刷新队列 + 加密存储
-│   ├── mobile-release-device.md  # 声明式发布配置 + 外部签名 + 隐私合规 + 真机回归披露
-│   └── client-web-quality.md     # 三态交互 + 拦截器日志收敛 + API Host 防串味 + 浏览器验收边界
+├── capabilities/          # 【第一层】分类治理的公共能力卡（按需挂载、新增目录/卡片自动发现）
+│   ├── server/            # 服务端技术垂直能力：database / redis / api-security / observability / async-mq
+│   ├── mobile/            # 移动端技术垂直能力：ui-nav / network-offline / release-device
+│   ├── client/            # Web / 管理端 / 小程序技术垂直能力：web-quality
+│   └── feature/           # 跨端业务功能能力预留区：payment / multi-tenant / file-oss / ai-llm / push-notify 等
 ├── domain-packs/          # 【第二层】9 套端专属垂直包（rules.md 硬红线 + patterns.md 目录树与黄金范例 + verify-checklist.md）
 └── templates/             # 根总宪章、跨工具 5 行指针、S/M/L 变更 7 件套模板
 ```
@@ -80,14 +75,14 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 
 | Pack ID | 锁定技术栈 | 组合公共能力卡 |
 | :--- | :--- | :--- |
-| `backend-springboot` | Spring Boot 3 + Kotlin/Java 21 + MyBatis-Plus/JPA + Flyway | `server-database`, `server-redis`, `server-api-security`, `server-observability`, `server-async-mq` |
-| `backend-node` | Node.js + TypeScript + NestJS/Fastify/Express + Prisma/Drizzle + Zod | `server-database`, `server-redis`, `server-api-security`, `server-observability`, `server-async-mq` |
-| `mobile-android-compose` | Kotlin + Jetpack Compose + Navigation 3 + Coroutines/Flow + Retrofit | `mobile-ui-nav`, `mobile-network-offline`, `mobile-release-device` |
-| `mobile-flutter` | Flutter + Dart + **Riverpod + Freezed** + GoRouter + Dio | `mobile-ui-nav`, `mobile-network-offline`, `mobile-release-device` |
-| `mobile-ios` | Swift + SwiftUI/UIKit + async/await + Codable | `mobile-ui-nav`, `mobile-network-offline`, `mobile-release-device` |
-| `web-vue` | Vue 3 + Vite + TypeScript + Pinia + Element Plus | `client-web-quality` |
-| `web-react` | React / Next.js + TypeScript + TanStack Query | `client-web-quality` |
-| `miniapp` | 微信小程序原生 / UniApp / Taro | `client-web-quality` |
+| `backend-springboot` | Spring Boot 3 + Kotlin/Java 21 + MyBatis-Plus/JPA + Flyway | `server/database`, `server/redis`, `server/api-security`, `server/observability`, `server/async-mq` |
+| `backend-node` | Node.js + TypeScript + NestJS/Fastify/Express + Prisma/Drizzle + Zod | `server/database`, `server/redis`, `server/api-security`, `server/observability`, `server/async-mq` |
+| `mobile-android-compose` | Kotlin + Jetpack Compose + Navigation 3 + Coroutines/Flow + Retrofit | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
+| `mobile-flutter` | Flutter + Dart + **Riverpod + Freezed** + GoRouter + Dio | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
+| `mobile-ios` | Swift + SwiftUI/UIKit + async/await + Codable | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
+| `web-vue` | Vue 3 + Vite + TypeScript + Pinia + Element Plus | `client/web-quality` |
+| `web-react` | React / Next.js + TypeScript + TanStack Query | `client/web-quality` |
+| `miniapp` | 微信小程序原生 / UniApp / Taro | `client/web-quality` |
 | `generic` | 通用兜底端（Go / Python / Rust / 鸿蒙 / Infra 快速扩展） | 按需配置 |
 
 ---
@@ -96,12 +91,12 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 
 ```bash
 vibe packs                                                              # 查看全部 9 套垂直端包与组合能力
-vibe caps                                                               # 查看全部 9 张公共垂直能力卡
+vibe caps [--category server|mobile|client|feature]                     # 按分类查看公共能力卡
 vibe doctor                                                             # 体检工作区结构、规则行预算与能力卡引用
 vibe new order-export --size M --domains backend,admin                  # 按 S/M/L 分级建变更包
 vibe status                                                             # 查看进行中变更、熔断计数与验收就绪度
 vibe context 20261207-order-export                                      # 输出最小上下文清单（含可用能力卡提示）
-vibe context 20261207-order-export --cap server-database,server-redis   # 按需挂载数据库/Redis 能力卡
+vibe context 20261207-order-export --cap server/database,server/redis   # 按需挂载指定能力卡（也支持 --cap server 整类挂载）
 vibe context 20261207-order-export --patterns                           # 新起模块时附带本端目录树与黄金范例
 vibe diff-check 20261207-order-export [--base main]                     # 核验改动边界 / 禁改区 / 高危路径
 vibe verify 20261207-order-export --run                                 # 自动执行各端校验命令并输出证据摘要

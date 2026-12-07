@@ -1,6 +1,6 @@
 # Android 原生专属规范（Kotlin + Jetpack Compose）
 
-> **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile-ui-nav`、`mobile-network-offline`、`mobile-release-device`；标准目录树与黄金样板见 `patterns.md`。
+> **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile/ui-nav`、`mobile/network-offline`、`mobile/release-device`；标准目录树与黄金样板见 `patterns.md`。
 
 ## 1. Compose UDF 与重组纪律
 - UI State 收敛为不可变 `data class` + `StateFlow`，严禁在 `@Composable` 函数体内直接发起网络/数据库 IO 或修改可变全局变量。

@@ -1,6 +1,6 @@
 # Node.js 后端专属规范（TypeScript）
 
-> **篇幅预算**：≤ 120 行。服务端公共准则见能力卡：`server-database`、`server-redis`、`server-api-security`、`server-observability`、`server-async-mq`；标准目录树与黄金样板见 `patterns.md`。
+> **篇幅预算**：≤ 120 行。服务端公共准则见能力卡：`server/database`、`server/redis`、`server/api-security`、`server/observability`、`server/async-mq`；标准目录树与黄金样板见 `patterns.md`。
 
 ## 1. TypeScript 严格类型与运行时 Schema 校验
 - 必须通过 `strict` TypeScript 检查，**严禁 `as any` / `@ts-ignore` 掩盖类型冲突**；禁止擅自新增 npm 依赖或混用两套 ORM / HTTP 客户端。

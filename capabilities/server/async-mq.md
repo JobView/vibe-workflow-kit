@@ -1,4 +1,4 @@
-# Capability: `server-async-mq` — 服务端异步队列、定时任务与优雅下线准则
+# Capability: `server/async-mq` — 服务端异步队列、定时任务与优雅下线准则
 
 > **适用端**：Java/Spring Boot、Node.js、Go 等全部服务端。**触发时机**：开发定时任务、消息消费者、异步批处理、事件重试或容器停机逻辑时加载。
 
