@@ -16,5 +16,10 @@
 - **严禁在 Retrofit `@Body` / `@QueryMap` / 嵌套字段 / 响应泛型使用动态 `Map<String, Any?>`**（触发 `validateResolvableType` 反射崩溃）；新增序列化 DTO 必须确保具备 `@Keep` / `@Serializable` / ProGuard 混淆保留规则。
 - 表单页合理使用 `imePadding()`；真机自动化测试前注意安全输入法会致截屏 0 字节、需确认焦点窗口为自身包名。
 
-## 4. 项目定制条款（按需补充，严控总长 ≤ 120 行）
+## 4. 深度专题索引（命中具体场景按需翻阅 `references/`）
+- `references/01-stability-and-recomposition.md`：`@Immutable`/`@Stable` 稳定性、`derivedStateOf` 高频降频、列表 `key`
+- `references/02-side-effects-and-udf.md`：`LaunchedEffect` key、`rememberUpdatedState` 防过期闭包、禁吞 `CancellationException`
+- `references/03-nav3-and-typed-network.md`：Nav3 多 Tab 防撞键、强类型 Retrofit DTO + `@Keep`、单一底座与 `@Preview`
+
+## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充唯一脚手架/标题栏/Loading/设计令牌路径、Gradle 模块名与真机调试注意项 -->

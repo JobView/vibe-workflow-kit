@@ -17,5 +17,10 @@
 - 异步 `await` 之后访问 `BuildContext` 前必须校验 `if (!context.mounted) return;`。
 - 严禁未经批准修改 `pubspec.yaml` 核心依赖、`MethodChannel` 原生桥接、或 `AndroidManifest.xml` / `Info.plist`。
 
-## 4. 项目定制条款（按需补充，严控总长 ≤ 120 行）
+## 4. 深度专题索引（命中具体场景按需翻阅 `references/`）
+- `references/01-riverpod-codegen-and-lifecycle.md`：`@riverpod` `AsyncNotifier`、`keepAlive` 缓存边界、`ref.onDispose` 取消与 `mounted`
+- `references/02-freezed-and-typed-data.md`：`@freezed` 不可变与 Sealed Union、`json_serializable` 容错、`build_runner` 纪律
+- `references/03-widget-perf-and-gorouter.md`：`.select` 局部重建、`ref.listen` 副作用、GoRouter 根栈/Tab 子栈边界与防泄漏
+
+## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充本项目唯一脚手架/设计令牌路径、GoRouter 注册入口与打包脚本 -->

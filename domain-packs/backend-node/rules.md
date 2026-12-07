@@ -15,5 +15,10 @@
 - Prisma 模型物理映射统一显式写 `@map` / `@@map` 与显式索引名（`map: "idx_..."`），避免不同环境生成随机约束名；合理配置连接池大小防多 Worker 打满 DB。
 - 统一使用既有结构化日志器（Pino / Winston），**记录错误时直接传 `{ err }` 对象而非 `JSON.stringify(err)`**（后者会丢堆栈变成 `{}`）；服务监听 `SIGTERM`/`SIGINT` 执行优雅停机。
 
-## 4. 项目定制条款（按需补充，严控总长 ≤ 120 行）
+## 4. 深度专题索引（命中具体场景按需翻阅 `references/`）
+- `references/01-error-and-schema-boundaries.md`：Operational vs Programmer Error、Zod 单一 Schema、启动期环境校验
+- `references/02-event-loop-and-async.md`：事件循环防阻塞、受控并发、Stream 防 OOM、金额整数分
+- `references/03-prisma-and-production.md`：Prisma 显式映射、Pino 传 `{ err }`、探针分离与 `SIGTERM` 优雅停机
+
+## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充包管理器（pnpm/npm）、Web 框架、ORM、环境变量校验入口与测试命令 -->

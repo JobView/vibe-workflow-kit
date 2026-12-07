@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -448,29 +448,50 @@ function getAvailableCapabilities() {
   const categories = {};
   if (!fs.existsSync(capsDir)) return { byId, categories };
 
+  const parseCapMeta = (id, cat, name, filePath, refs = []) => {
+    const text = fs.readFileSync(filePath, 'utf8');
+    const titleMatch = text.match(/^#\s+(.+)$/m);
+    const triggerMatch = text.match(/\*\*触发时机\*\*：([^\n]+)/);
+    return {
+      id,
+      category: cat,
+      name,
+      filePath,
+      refs,
+      title: titleMatch ? titleMatch[1].replace(/^Capability:\s*`[^`]+`\s*—\s*/, '').trim() : id,
+      trigger: triggerMatch ? triggerMatch[1].trim() : '',
+    };
+  };
+
   for (const entry of fs.readdirSync(capsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.isDirectory() && !entry.name.startsWith('.')) {
       const cat = entry.name;
       categories[cat] = [];
       const catDir = path.join(capsDir, cat);
-      for (const file of fs.readdirSync(catDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (!file.isFile() || !file.name.endsWith('.md') || file.name.toLowerCase() === 'readme.md') continue;
-        const name = file.name.replace(/\.md$/, '');
-        const id = `${cat}/${name}`;
-        const filePath = path.join(catDir, file.name);
-        const text = fs.readFileSync(filePath, 'utf8');
-        const titleMatch = text.match(/^#\s+(.+)$/m);
-        const triggerMatch = text.match(/\*\*触发时机\*\*：([^\n]+)/);
-        const item = {
-          id,
-          category: cat,
-          name,
-          filePath,
-          title: titleMatch ? titleMatch[1].replace(/^Capability:\s*`[^`]+`\s*—\s*/, '').trim() : id,
-          trigger: triggerMatch ? triggerMatch[1].trim() : '',
-        };
-        byId[id] = item;
-        categories[cat].push(item);
+      for (const child of fs.readdirSync(catDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (child.isFile() && child.name.endsWith('.md') && child.name.toLowerCase() !== 'readme.md') {
+          const name = child.name.replace(/\.md$/, '');
+          const id = `${cat}/${name}`;
+          const item = parseCapMeta(id, cat, name, path.join(catDir, child.name), []);
+          byId[id] = item;
+          categories[cat].push(item);
+        } else if (child.isDirectory() && !child.name.startsWith('.')) {
+          const pkgDir = path.join(catDir, child.name);
+          const indexFile = path.join(pkgDir, 'INDEX.md');
+          if (!fs.existsSync(indexFile)) continue;
+          const refsDir = path.join(pkgDir, 'references');
+          const refs = fs.existsSync(refsDir)
+            ? fs
+                .readdirSync(refsDir, { withFileTypes: true })
+                .filter((r) => r.isFile() && r.name.endsWith('.md'))
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((r) => path.join(refsDir, r.name))
+            : [];
+          const id = `${cat}/${child.name}`;
+          const item = parseCapMeta(id, cat, child.name, indexFile, refs);
+          byId[id] = item;
+          categories[cat].push(item);
+        }
       }
     }
   }
@@ -727,11 +748,11 @@ ${c('cyan', 'Usage:')}
   vibe doctor                                          体检工作区健康度与文档行预算
   vibe new <slug> --size <S|M|L> --domains <d1,d2>     按分级创建变更包并自动装配范围与校验命令
   vibe status                                          查看所有进行中变更的切片进度与验收状态
-  vibe context <change-id> [options]                   生成跨 AI 工具最小上下文清单 (--domain / --cap / --patterns)
-  vibe diff-check <change-id> [--base <ref>]           比对工作区(及相对基线)改动与边界/禁改区/高危路径
+  vibe context <change-id> [options]                   生成跨 AI 工具最小上下文清单 (--domain / --cap / --patterns / --refs)
+  vibe diff-check <change-id> [--base <ref>]           核验改动边界/禁改区/高危路径/密钥防泄漏/Lint防篡改
   vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
   vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
-  vibe sync-packs [--force]                            同步最新验收清单与黄金范例 (绝不覆盖项目定制规则)
+  vibe sync-packs [--force]                            同步最新验收清单、黄金范例与深度专题 (保留项目定制规则)
   vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
 
 ${c('cyan', 'Init Options:')}
@@ -779,7 +800,8 @@ function cmdCaps(flags) {
       console.log(`  ${c('dim', `(暂无卡片 — 放入 capabilities/${cat}/<name>.md 即可自动生效)`)}`);
     } else {
       for (const cap of items) {
-        console.log(`  ${c('cyan', cap.id.padEnd(26))} ${cap.title}`);
+        const badge = cap.refs && cap.refs.length ? ` ${c('green', `[deep: ${cap.refs.length} refs]`)}` : '';
+        console.log(`  ${c('cyan', cap.id.padEnd(26))} ${cap.title}${badge}`);
         if (cap.trigger) console.log(`    ${c('dim', `when: ${cap.trigger}`)}`);
       }
     }
@@ -952,6 +974,13 @@ function cmdSyncPacks(flags) {
           `  ${same ? c('dim', '[UP-TO-DATE]') : c('cyan', '[DIFF]')} ${dom.alias}: ${fileName} ${same ? '' : '(pass --force to update)'}`
         );
       }
+    }
+    const refsSrc = path.join(packObj.dir, 'references');
+    const refsDest = path.join(dom.domainDir, 'references');
+    if (fs.existsSync(refsSrc)) {
+      copyDirRecursive(refsSrc, refsDest, { force });
+      const count = fs.readdirSync(refsSrc).filter((f) => f.endsWith('.md')).length;
+      console.log(`  ${c('green', '[SYNCED]')}  ${dom.alias}: references/ (${count} deep ref(s) from ${dom.pack})`);
     }
     console.log(`  ${c('dim', '[KEPT]')}    ${dom.alias}: rules.md & domain.yaml preserved (project customizations untouched)`);
   }
@@ -1210,7 +1239,9 @@ function cmdContext(positional, flags) {
   const capIndex = getAvailableCapabilities();
   const packs = getAvailablePacks();
   const includePatterns = Boolean(flags.patterns) || size === 'L';
+  const includeRefs = Boolean(flags.refs);
   const suggestedCaps = new Set();
+  const availableRefHints = [];
 
   for (const d of targetDomains) {
     const dom = ws.domains[d];
@@ -1225,6 +1256,26 @@ function cmdContext(positional, flags) {
           file: path.join(packs[dom.pack].dir, 'patterns.md'),
           note: `[${d}] 本端目录树与黄金代码范例（套件全局）`,
         });
+      }
+    }
+    const domRefsDir = fs.existsSync(path.join(dom.domainDir, 'references'))
+      ? path.join(dom.domainDir, 'references')
+      : packs[dom.pack] && fs.existsSync(path.join(packs[dom.pack].dir, 'references'))
+        ? path.join(packs[dom.pack].dir, 'references')
+        : null;
+    if (domRefsDir) {
+      const refFiles = fs
+        .readdirSync(domRefsDir)
+        .filter((f) => f.endsWith('.md'))
+        .sort();
+      if (includeRefs) {
+        for (const rf of refFiles) {
+          const full = path.join(domRefsDir, rf);
+          const display = full.startsWith(ws.projectRoot) ? rel(full) : full;
+          readOrder.push({ file: display, note: `[${d}:ref] ${rf}` });
+        }
+      } else if (refFiles.length > 0) {
+        availableRefHints.push(`${d} (${refFiles.length} refs)`);
       }
     }
     const localAgents = path.resolve(ws.projectRoot, dom.path, 'AGENTS.md');
@@ -1254,6 +1305,15 @@ function cmdContext(positional, flags) {
       file: capObj.filePath,
       note: `[capability:${capObj.category}] ${capObj.title}`,
     });
+    if (capObj.refs && capObj.refs.length > 0) {
+      if (includeRefs) {
+        for (const rf of capObj.refs) {
+          readOrder.push({ file: rf, note: `[capability:${capObj.id}:ref] ${path.basename(rf)}` });
+        }
+      } else {
+        availableRefHints.push(`${capObj.id} (${capObj.refs.length} refs)`);
+      }
+    }
   }
 
   console.log(c('bold', `Context Manifest for ${id} (Size: ${size}, Domains: ${targetDomains.join(', ')})`));
@@ -1262,17 +1322,68 @@ function cmdContext(positional, flags) {
     console.log(`  ${idx + 1}. ${c('cyan', item.file)}  ${c('dim', `— ${item.note}`)}`);
   });
 
+  if (availableRefHints.length > 0 && !includeRefs) {
+    console.log(`\n${c('dim', `深度专题切片按需查阅（加 --refs 可展开全部路径）: ${availableRefHints.join(' · ')}`)}`);
+  }
+
   if (suggestedCaps.size > 0 && resolvedCaps.length === 0) {
     const listStr = Array.from(suggestedCaps).join(',');
     console.log(`\n${c('yellow', '按需挂载公共能力卡（命中 DB/Redis/安全/导航/发版或跨端功能时追加加载）：')}`);
     console.log(`  推荐能力卡: ${listStr}`);
-    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap server/database,server/redis [--patterns]`)}`);
+    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap server/database,server/redis [--patterns] [--refs]`)}`);
   }
 
   console.log(`\n${c('bold', '跨 AI 工具一键接力口令（复制到任意工具即可继续）：')}`);
   console.log(
     `  继续处理变更 ${id}。请严格按顺序只阅读上述清单文件（先看 handoff.md 里的失败路径与下一步起点），禁止加载无关端规则，严格遵守 tasks.md 的 Allowed Scope 与 Do-Not-Touch。`
   );
+}
+
+const SECRET_RULES = [
+  { label: 'API Key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
+  { label: 'AWS Access Key (AKIA...)', regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { label: 'GitHub Token (ghp_/gho_/...)', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
+  { label: 'Private Key Header', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
+];
+
+const LINTER_CONFIG_BASENAMES = [
+  '.eslintrc',
+  '.eslintrc.js',
+  '.eslintrc.cjs',
+  '.eslintrc.json',
+  '.eslintrc.yml',
+  'eslint.config.js',
+  'eslint.config.mjs',
+  'eslint.config.ts',
+  'biome.json',
+  'tsconfig.json',
+  'analysis_options.yaml',
+  'detekt.yml',
+  'proguard-rules.pro',
+];
+
+function scanFileForSecrets(absPath) {
+  const hits = [];
+  try {
+    if (!fs.existsSync(absPath)) return hits;
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile() || stat.size > 512 * 1024) return hits;
+    const buf = fs.readFileSync(absPath);
+    if (buf.includes(0)) return hits; // Skip binary files
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/example|placeholder|dummy|your[_-]?key|xxxx/i.test(line)) continue;
+      for (const rule of SECRET_RULES) {
+        if (rule.regex.test(line)) {
+          hits.push({ line: i + 1, label: rule.label });
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable files
+  }
+  return hits;
 }
 
 function cmdDiffCheck(positional, flags) {
@@ -1303,9 +1414,22 @@ function cmdDiffCheck(positional, flags) {
   const violations = [];
   const outOfScope = [];
   const highRiskHits = [];
+  const secretHits = [];
+  const linterTamperHits = [];
   const okFiles = [];
 
   for (const file of businessModified) {
+    const absPath = path.resolve(ws.projectRoot, file);
+    for (const s of scanFileForSecrets(absPath)) {
+      secretHits.push({ file, line: s.line, label: s.label });
+    }
+
+    const baseName = path.basename(file);
+    if (LINTER_CONFIG_BASENAMES.includes(baseName)) {
+      const explicitlyAllowed = allowed.some((pat) => pat.endsWith(baseName) || pat === file);
+      if (!explicitlyAllowed) linterTamperHits.push(file);
+    }
+
     const hitForbidden = doNotTouch.find((pat) => matchesPattern(file, pat));
     if (hitForbidden) {
       violations.push({ file, pattern: hitForbidden });
@@ -1325,11 +1449,15 @@ function cmdDiffCheck(positional, flags) {
     }
   }
 
-  console.log(c('bold', `Diff Boundary Check — ${id}`));
+  console.log(c('bold', `Diff Boundary & Guardrail Check — ${id}`));
   console.log(`  Allowed Scope: ${allowed.join(', ') || '(unrestricted)'}`);
   console.log(`  Do-Not-Touch:  ${doNotTouch.join(', ') || '(none)'}`);
   console.log(`  Modified business files scanned: ${businessModified.length}\n`);
 
+  if (secretHits.length > 0) {
+    console.log(c('red', `  [FAIL] Potential Secret Leaks Detected (${secretHits.length}) — NEVER commit secrets:`));
+    for (const s of secretHits) console.log(`    - ${s.file}:${s.line}  (${s.label})`);
+  }
   if (violations.length > 0) {
     console.log(c('red', `  [FAIL] Do-Not-Touch Violations (${violations.length}):`));
     for (const v of violations) console.log(`    - ${v.file}  (matched: ${v.pattern})`);
@@ -1338,15 +1466,19 @@ function cmdDiffCheck(positional, flags) {
     console.log(c('red', `  [FAIL] Out of Allowed Scope (${outOfScope.length}):`));
     for (const f of outOfScope) console.log(`    - ${f}`);
   }
+  if (linterTamperHits.length > 0) {
+    console.log(c('yellow', `  [WARN] Linter / Compiler Guardrail Config Modified (verify AI did not weaken rules):`));
+    for (const f of linterTamperHits) console.log(`    - ${f}`);
+  }
   if (highRiskHits.length > 0) {
     console.log(c('yellow', `  [WARN] High-Risk Path Hits (must mark [!] in verify.md for human review):`));
     for (const h of highRiskHits) console.log(`    - ${h.file}  (${h.domain}: ${h.pattern})`);
   }
-  if (violations.length === 0 && outOfScope.length === 0) {
-    console.log(c('green', `  [PASS] All ${okFiles.length} modified business file(s) are strictly within Allowed Scope.`));
+  if (secretHits.length === 0 && violations.length === 0 && outOfScope.length === 0) {
+    console.log(c('green', `  [PASS] All ${okFiles.length} modified business file(s) passed scope & secret-leak guardrails.`));
   }
 
-  if (violations.length > 0 || outOfScope.length > 0) {
+  if (secretHits.length > 0 || violations.length > 0 || outOfScope.length > 0) {
     process.exit(1);
   }
 }

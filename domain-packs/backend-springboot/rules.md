@@ -17,5 +17,10 @@
 - 预发与生产共库显式配置 `ignore-migration-patterns: *:future`，`out-of-order` 默认关闭；迁移文件先提交后部署，严禁改历史文件。
 - 日志门面强制 SLF4J `{}` 占位符（严禁 Kotlin `"$param"` 拼接），MyBatis 日志固定 `Slf4jImpl`（严禁 `StdOutImpl`）；生产使用 `AsyncAppender` 按天压缩归档，非生产仅输出控制台。
 
-## 4. 项目定制条款（按需补充，严控总长 ≤ 120 行）
+## 4. 深度专题索引（命中具体场景按需翻阅 `references/`）
+- `references/01-spring-transactions-and-di.md`：依赖版本探测、`@Transactional` 四大失效陷阱、`ThreadLocal` 清理
+- `references/02-orm-mybatis-jpa-pitfalls.md`：MyBatis-Plus `'null'` 单引号坑、原生查回收站、JPA OSIV 与 N+1
+- `references/03-concurrency-and-virtual-threads.md`：Java 21 虚拟线程 N+1 乘数、防 `synchronized` Pinning 与显式背压
+
+## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充本项目子模块结构、基类、认证上下文与构建命令 -->

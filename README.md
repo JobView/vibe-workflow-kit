@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 两层可组合垂直架构（`v1.3.0`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 两层可组合深度垂直架构（`v1.4.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -14,12 +14,12 @@ vibe-workflow-kit/
 ├── bin/vibe               # 零依赖 Node ESM 本地 CLI（无需 npm install）
 ├── install.sh             # 一键全局软链安装/卸载脚本
 ├── skills/                # 8 个跨 AI 工具通用主干 Skill
-├── capabilities/          # 【第一层】分类治理的公共能力卡（按需挂载、新增目录/卡片自动发现）
-│   ├── server/            # 服务端技术垂直能力：database / redis / api-security / observability / async-mq
-│   ├── mobile/            # 移动端技术垂直能力：ui-nav / network-offline / release-device
-│   ├── client/            # Web / 管理端 / 小程序技术垂直能力：web-quality
+├── capabilities/          # 【第一层】分类治理的公共能力卡（支持平文件 & INDEX + references/ 深度专题包）
+│   ├── server/            # 服务端技术能力：database/(6 refs) / redis/(4 refs) / api-security / observability / async-mq
+│   ├── mobile/            # 移动端技术能力：ui-nav / network-offline / release-device
+│   ├── client/            # Web / 管理端 / 小程序技术能力：web-quality
 │   └── feature/           # 跨端业务功能能力预留区：payment / multi-tenant / file-oss / ai-llm / push-notify 等
-├── domain-packs/          # 【第二层】9 套端专属垂直包（rules.md 硬红线 + patterns.md 目录树与黄金范例 + verify-checklist.md）
+├── domain-packs/          # 【第二层】9 套端专属垂直包（rules.md + patterns.md + verify-checklist.md + references/ 深度专题）
 └── templates/             # 根总宪章、跨工具 5 行指针、S/M/L 变更 7 件套模板
 ```
 
@@ -97,8 +97,8 @@ vibe new order-export --size M --domains backend,admin                  # 按 S/
 vibe status                                                             # 查看进行中变更、熔断计数与验收就绪度
 vibe context 20261207-order-export                                      # 输出最小上下文清单（含可用能力卡提示）
 vibe context 20261207-order-export --cap server/database,server/redis   # 按需挂载指定能力卡（也支持 --cap server 整类挂载）
-vibe context 20261207-order-export --patterns                           # 新起模块时附带本端目录树与黄金范例
-vibe diff-check 20261207-order-export [--base main]                     # 核验改动边界 / 禁改区 / 高危路径
+vibe context 20261207-order-export --patterns --refs                    # 展开本端目录树黄金范例 + 全部深度 references/ 切片
+vibe diff-check 20261207-order-export [--base main]                     # 核验改动边界 / 禁改区 / 高危路径 / 密钥防泄漏 / Lint 防篡改
 vibe verify 20261207-order-export --run                                 # 自动执行各端校验命令并输出证据摘要
 vibe archive 20261207-order-export                                      # 过门禁后回写活规格 & 契约快照并归档
 vibe sync-packs [--force]                                               # 同步最新验收清单与黄金范例（保留项目定制）

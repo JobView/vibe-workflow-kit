@@ -13,7 +13,17 @@
 
 > 需要其他新分类（如 `infra/`、`ai/`、`data/`）时，直接新建同名子目录并放入 `<name>.md` 即可。
 
-## 新增能力卡标准模板（严控单卡 ≤ 100 行）
+## 新增能力卡标准模板（支持两种形态）
+
+- **轻量单卡（≤ 100 行）**：`capabilities/<category>/<name>.md`
+- **深度专题包（渐进式加载，推荐用于高频复杂领域）**：
+  ```text
+  capabilities/<category>/<name>/
+  ├── INDEX.md            # ≤ 55 行：CRITICAL 保命红线 + 专题索引表
+  └── references/         # 每篇 40-80 行：[CRITICAL/HIGH] + Why + ❌/✅ 代码对照 + 验证信号
+      ├── 01-xxx.md
+      └── 02-yyy.md
+  ```
 
 ```markdown
 # Capability: `<category>/<name>` — <中文标题>
