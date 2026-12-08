@@ -16,7 +16,7 @@ src/main/kotlin/<pkg>/
 
 ## 2. 黄金范例：软删除实体 + 原生回收站查询 + 轻薄 Controller / Service
 ```kotlin
-// 1) 软删除 + 自动填充实体（YAML 必须配置 logic-not-delete-value: "'null'"）
+// 1) 软删除 + 自动填充实体（YAML 必须用单层引号配置 logic-not-delete-value: 'null' 或 "null"）
 @TableName("biz_order")
 data class OrderEntity(
     @TableId(type = IdType.AUTO) var id: Long? = null,

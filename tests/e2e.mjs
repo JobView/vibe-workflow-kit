@@ -172,7 +172,7 @@ test('isolated init, legacy AGENTS.md protection (.bak), and sync-packs --router
     // Without --force, --router MUST refuse to overwrite legacy file (fixes P0 A-04)
     const refused = runVibe(['sync-packs', '--router'], dir);
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /Refusing to overwrite legacy\/custom/);
+    assert.match(refused.stderr, /Refusing to overwrite .*missing or malformed custom-redlines markers/);
     assert.equal(fs.readFileSync(pilotPath, 'utf8'), legacyText);
 
     // With --router --force, saves .bak backup and upgrades cleanly
@@ -325,7 +325,10 @@ test('all 6 --type scenarios, annotated bullets, Chinese paths, high-risk glob, 
     fs.unlinkSync(path.join(dir, 'server', 'src', '订单测试.ts'));
     assert.equal(runGit(['checkout', '--', '.'], dir).status, 0);
 
-    // Archive gate: feat/L merges delta spec + contract snapshot; duplicate archive fails cleanly
+    // Archive gate: feat/L includes delta spec in context, blocks when delta spec has TODOs, merges after filled (R2-11)
+    const ctxL = runVibe(['context', 'feat-large'], dir);
+    assert.equal(ctxL.status, 0);
+    assert.match(ctxL.stdout, /specs\/orders\/spec\.md/);
     const featLDir = path.join(
       dir,
       'openspec',
@@ -334,6 +337,10 @@ test('all 6 --type scenarios, annotated bullets, Chinese paths, high-risk glob, 
     );
     checkAllBoxes(path.join(featLDir, 'tasks.md'));
     fillTodos(path.join(featLDir, 'verify.md'));
+    const archLBlocked = runVibe(['archive', 'feat-large'], dir);
+    assert.notEqual(archLBlocked.status, 0, 'feat/L archive must block on unfilled delta spec TODOs');
+    assert.match(archLBlocked.stderr, /specs\/orders\/spec\.md still contains/);
+    fillTodos(path.join(featLDir, 'specs', 'orders', 'spec.md'));
     const archL = runVibe(['archive', 'feat-large'], dir);
     assert.equal(archL.status, 0, archL.stderr);
     assert.equal(fs.existsSync(path.join(dir, 'openspec', 'specs', 'orders', 'spec.md')), true);
@@ -372,7 +379,7 @@ test('all 6 --type scenarios, annotated bullets, Chinese paths, high-risk glob, 
     assert.notEqual(hotMissing.status, 0);
     assert.match(hotMissing.stderr, /missing required scenario document incident\.md/);
 
-    // Archive gate: spike -> auto ADR
+    // Archive gate: spike -> auto ADR (Proposed draft)
     const spkDir = path.join(
       dir,
       'openspec',
@@ -381,10 +388,9 @@ test('all 6 --type scenarios, annotated bullets, Chinese paths, high-risk glob, 
     );
     fillTodos(path.join(spkDir, 'spike.md'));
     assert.equal(runVibe(['archive', 'spk-one'], dir).status, 0);
-    assert.equal(
-      fs.readdirSync(path.join(dir, 'openspec', 'adr')).some((f) => f.endsWith('-spk-one.md')),
-      true
-    );
+    const spkAdrName = fs.readdirSync(path.join(dir, 'openspec', 'adr')).find((f) => f.endsWith('-spk-one.md'));
+    assert.ok(spkAdrName);
+    assert.match(fs.readFileSync(path.join(dir, 'openspec', 'adr', spkAdrName), 'utf8'), /状态\*\*：Proposed/);
 
     // cmdExport: clean allowlist (no .git) & rejects self-subdirectory recursion (B-08)
     assert.notEqual(runVibe(['export', path.join(KIT_DIR, 'tmp-self-export')], KIT_DIR).status, 0);
@@ -485,7 +491,175 @@ test('install.sh: sandboxed HOME install & uninstall with symlinked skills dir (
     assert.equal(uninst.status, 0, uninst.stdout + uninst.stderr);
     assert.equal(fs.existsSync(path.join(fakeHome, '.local', 'bin', 'vibe')), false);
     assert.equal(fs.existsSync(path.join(realSkills, 'workflow-scenario')), false);
+
+    // R2-17: Broken symlinked ~/.agents/skills must warn and not crash mkdir -p
+    fs.rmSync(realSkills, { recursive: true, force: true });
+    const brokenInst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(brokenInst.status, 0, brokenInst.stdout + brokenInst.stderr);
+    assert.match(brokenInst.stderr, /Skipping broken symlink/);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('round-2 adversarial regressions: R2-01..R2-15 (rm/mv hook, trailing-slash glob, multi-secret line, mangled markers, traversal, strict parseArgs)', () => {
+  const dir = makeTempGitRepo('vibe-r2-');
+  try {
+    // R2-06: strict parseArgs rejects missing flag values & unknown flags without crashing or creating ./-f
+    const missVal = runVibe(['status', '--workspace'], dir);
+    assert.notEqual(missVal.status, 0);
+    assert.match(missVal.stderr, /requires a value/);
+    assert.doesNotMatch(missVal.stderr, /TypeError/);
+    const emptyVal = runVibe(['status', '--workspace', ''], dir);
+    assert.notEqual(emptyVal.status, 0);
+    assert.match(emptyVal.stderr, /requires a value/);
+    const badFlag = runVibe(['init', '--forse', dir], os.tmpdir());
+    assert.notEqual(badFlag.status, 0);
+    assert.match(badFlag.stderr, /Unknown option "--forse"/);
+    const badShort = runVibe(['init', '-f', dir], os.tmpdir());
+    assert.notEqual(badShort.status, 0);
+    assert.match(badShort.stderr, /Unknown short option "-f"/);
+
+    assert.equal(
+      runVibe(
+        [
+          'init',
+          '.',
+          '--mode',
+          'root',
+          '--tools',
+          'none',
+          '--domains',
+          'backend:backend-node:server,admin:web-vue:admin,mobile:mobile-flutter:flutter-app',
+        ],
+        dir
+      ).status,
+      0
+    );
+    // R2-10: adr/_template.md landed automatically
+    assert.equal(fs.existsSync(path.join(dir, 'openspec', 'adr', '_template.md')), true);
+    assert.equal(runGit(['add', '-A'], dir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init vibe'], dir).status, 0);
+
+    // R2-05: path traversal in resolveChangeDir blocked
+    const trav = runVibe(['archive', '../domains', '--force'], dir);
+    assert.notEqual(trav.status, 0);
+    assert.match(trav.stderr, /Invalid change id/);
+    assert.equal(fs.existsSync(path.join(dir, 'openspec', 'domains')), true);
+    assert.notEqual(runVibe(['archive', 'archive', '--force'], dir).status, 0);
+
+    // R2-04: mangled end marker on versioned AGENTS.md refuses --router without --force
+    const agentsPath = path.join(dir, 'AGENTS.md');
+    const origAgents = fs.readFileSync(agentsPath, 'utf8');
+    fs.writeFileSync(
+      agentsPath,
+      origAgents.replace('<!-- vibe:custom-redlines:end -->', '7. Custom Rule Surviving'),
+      'utf8'
+    );
+    const mangledRefuse = runVibe(['sync-packs', '--router'], dir);
+    assert.notEqual(mangledRefuse.status, 0);
+    assert.match(mangledRefuse.stderr, /missing or malformed custom-redlines markers/);
+    // Duplicate custom-redlines blocks must also refuse without --force (never silently drop block 2)
+    fs.writeFileSync(
+      agentsPath,
+      origAgents.replace(
+        '<!-- vibe:custom-redlines:start -->\n<!-- vibe:custom-redlines:end -->',
+        '<!-- vibe:custom-redlines:start -->\n7. Rule A\n<!-- vibe:custom-redlines:end -->\n<!-- vibe:custom-redlines:start -->\n8. Rule B\n<!-- vibe:custom-redlines:end -->'
+      ),
+      'utf8'
+    );
+    const dupBlockRefuse = runVibe(['sync-packs', '--router'], dir);
+    assert.notEqual(dupBlockRefuse.status, 0);
+    assert.match(dupBlockRefuse.stderr, /missing or malformed custom-redlines markers/);
+    fs.writeFileSync(agentsPath, origAgents, 'utf8');
+
+    // R2-15: duplicate --domains backend,backend deduplicates so fix stays S
+    const dupFix = runVibe(['new', 'dup-fix', '--type', 'fix', '--domains', 'backend,backend'], dir);
+    assert.equal(dupFix.status, 0, dupFix.stderr);
+    assert.match(dupFix.stdout, /Size: S/);
+
+    // R2-12 & R2-13: mobile-only context suggests mobile caps & unknown --domain fails
+    assert.equal(runVibe(['new', 'mob-ui', '--type', 'feat', '--size', 'S', '--domains', 'mobile'], dir).status, 0);
+    const mobCtx = runVibe(['context', 'mob-ui'], dir);
+    assert.equal(mobCtx.status, 0);
+    assert.match(mobCtx.stdout, /--cap mobile\//);
+    assert.doesNotMatch(mobCtx.stdout, /--cap server\/database/);
+    assert.notEqual(runVibe(['context', 'mob-ui', '--domain', 'nonexistent'], dir).status, 0);
+
+    // Clean up extra changes so strict hook runs single-change enforcement cleanly
+    const changesDir = path.join(dir, 'openspec', 'changes');
+    for (const d of fs.readdirSync(changesDir)) {
+      if (d !== 'archive') fs.rmSync(path.join(changesDir, d), { recursive: true, force: true });
+    }
+    assert.equal(runVibe(['new', 'guard-test', '--type', 'feat', '--size', 'S', '--domains', 'backend'], dir).status, 0);
+    const guardDir = path.join(
+      changesDir,
+      fs.readdirSync(changesDir).find((n) => n.endsWith('-guard-test'))
+    );
+    const guardTasks = path.join(guardDir, 'tasks.md');
+    // R2-02 + R2-14: trailing-slash glob AND multi-backtick labeled Do-Not-Touch bullet
+    fs.writeFileSync(
+      guardTasks,
+      fs
+        .readFileSync(guardTasks, 'utf8')
+        .replace(
+          /## Do-Not-Touch[\s\S]*?## Review Focus/,
+          [
+            '## Do-Not-Touch',
+            '- **核心禁改**: `server/**/core/`、`admin/src/main.ts`',
+            '',
+            '## Review Focus',
+          ].join('\n')
+        ),
+      'utf8'
+    );
+
+    // R2-03: multiple secrets on one line (example followed by real key) MUST be caught
+    const realKey = 'sk-' + 'REAL9876543210abcdefghijklmno';
+    const exKey = 'sk-' + 'example_placeholder_1234567890';
+    fs.writeFileSync(
+      path.join(dir, 'server', 'src', 'a -> b.ts'),
+      `export const cfg = { dev: "${exKey}", prod: "${realKey}" };\n`
+    );
+    fs.appendFileSync(path.join(dir, 'server', 'core', 'base.ts'), 'export const x = 2;\n');
+    const dcR2 = runVibe(['diff-check', 'guard-test'], dir);
+    assert.notEqual(dcR2.status, 0);
+    assert.match(dcR2.stdout, /Potential Secret Leaks Detected[\s\S]*a -> b\.ts/);
+    assert.match(dcR2.stdout, /Do-Not-Touch Violations[\s\S]*server\/core\/base\.ts/);
+    fs.unlinkSync(path.join(dir, 'server', 'src', 'a -> b.ts'));
+    assert.equal(runGit(['checkout', '--', '.'], dir).status, 0);
+
+    // R2-01: strict hook blocks BOTH `git rm` AND `git mv` of a Do-Not-Touch file
+    assert.equal(runVibe(['hook', 'install', '--strict'], dir).status, 0);
+    assert.equal(runGit(['rm', '-q', 'server/core/base.ts'], dir).status, 0);
+    const rmCommit = runGit(['commit', '-m', 'delete protected file'], dir);
+    assert.notEqual(rmCommit.status, 0, 'strict hook must block git rm of Do-Not-Touch file');
+    assert.match(rmCommit.stderr, /Do-Not-Touch/);
+    assert.equal(runGit(['reset', '--hard', 'HEAD'], dir).status, 0);
+
+    assert.equal(runGit(['mv', 'server/core/base.ts', 'server/src/moved.ts'], dir).status, 0);
+    const mvCommit = runGit(['commit', '-m', 'rename protected file'], dir);
+    assert.notEqual(mvCommit.status, 0, 'strict hook must block git mv of Do-Not-Touch file');
+    assert.match(mvCommit.stderr, /Do-Not-Touch/);
+    assert.equal(runGit(['reset', '--hard', 'HEAD'], dir).status, 0);
+    assert.equal(runVibe(['hook', 'uninstall'], dir).status, 0);
+
+    // R2-13: deleting tasks.md cannot bypass feat archive
+    fillTodos(path.join(guardDir, 'verify.md'));
+    fs.unlinkSync(guardTasks);
+    const missTasks = runVibe(['archive', 'guard-test'], dir);
+    assert.notEqual(missTasks.status, 0);
+    assert.match(missTasks.stderr, /missing required tasks\.md/);
+
+    // R2-15: export into regular file fails cleanly
+    const regFile = path.join(dir, 'not-a-dir.txt');
+    fs.writeFileSync(regFile, 'x');
+    assert.notEqual(runVibe(['export', regFile], KIT_DIR).status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

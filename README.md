@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 两层可组合深度垂直架构（`v1.5.2`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 两层可组合深度垂直架构（`v1.6.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -13,7 +13,7 @@
 vibe-workflow-kit/
 ├── bin/vibe               # 零依赖 Node ESM 本地 CLI（无需 npm install）
 ├── install.sh             # 一键全局软链安装/卸载脚本
-├── skills/                # 9 个跨 AI 工具通用主干 Skill（含 workflow-scenario 多场景路由）
+├── skills/                # 10 个跨 AI 工具通用主干 Skill（含 workflow-scenario 多场景路由 + workflow-subagent 子代理编排）
 ├── capabilities/          # 【第一层】分类治理的公共能力卡（支持平文件 & INDEX + references/ 深度专题包）
 │   ├── server/            # 服务端技术能力：database/(6 refs) / redis/(4 refs) / api-security / observability / async-mq
 │   ├── mobile/            # 移动端技术能力：ui-nav / network-offline / release-device
@@ -69,6 +69,7 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 | 技术预研 / 方案选型（只探索不合生产） | `spike` | `按 workflow-scenario 走 spike：限定时间盒对比方案并归档沉淀到 adr/` |
 | 跨 ≥ 2 端协作（冻契约与联调序） | - | `按 workflow-integrate 冻结契约、确认双窗口兼容并按 4 步联调推进` |
 | 拆任务并划改动边界 | - | `按 workflow-slice 拆垂直切片、列 Review Focus 与 Allowed Scope / Do-Not-Touch` |
+| 独立功能 / 多端并行子代理执行 | - | `按 workflow-subagent 派干净上下文子代理完成独立切片或并行多端实现` |
 | 切 AI 工具 / 开新会话无缝续跑 | - | `按 workflow-handoff 刷新快照` / `继续处理 <change-id>` |
 | L 级 / 高风险改动独立审查 | - | `按 workflow-audit 只读审计本次改动并定级，等我逐项确认后再修` |
 | 收口验收、消融简化、归档与复盘 | - | `按 workflow-close-retro 跑新鲜证据门禁、消融简化、填验收单并归档复盘` |

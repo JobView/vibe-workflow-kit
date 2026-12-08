@@ -8,7 +8,7 @@
 - 凡使用 `ThreadLocal` 存放租户/用户信息，必须在 Filter/Interceptor `finally` 中强制 `clear()` 防线程池复用串租户。
 
 ## 2. MyBatis-Plus / JPA 专属防坑
-- **MyBatis-Plus 软删除 YAML 大坑**：`deleted_at TIMESTAMPTZ` 注解为 `@TableLogic(value = "null", delval = "NOW()")`，YAML 必须写 **`logic-not-delete-value: "'null'"`**（带单引号，防止 SnakeYAML 解析成 Java null 引发类型错误）。
+- **MyBatis-Plus 软删除 YAML 引号陷阱**：`deleted_at TIMESTAMPTZ` 注解为 `@TableLogic(value = "null", delval = "NOW()")`，YAML 必须用**单层引号**写 **`logic-not-delete-value: 'null'`**（或 `"null"`，让 SnakeYAML 解析为 4 字符 `"null"` 从而生成 `IS NULL`；无引号 `null` 会变成 Java `null` 退化为 `0`，双层 `"'null'"` 会生成非法 SQL `deleted_at='null'` 导致 PG 报错）。
 - 审计时间（`createdAt`/`updatedAt`）由 `MetaObjectHandler` 自动填充，禁业务代码手工赋值；全局挂载 `BlockAttackInnerInterceptor` 防全表误删。
 - 查回收站或含已删除数据时，**禁删实体 `@TableLogic`**，必须在 Mapper 手写原生 `@Select` SQL（MyBatis-Plus 不拦截原生 SQL）。
 - JPA 场景关闭 `spring.jpa.open-in-view: false`，关联集合用 `JOIN FETCH` / 批量加载防 N+1。

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.5.2';
+const VERSION = '1.6.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -62,11 +62,36 @@ const BOOLEAN_FLAGS = new Set([
   'help',
 ]);
 
+const VALUE_FLAGS = new Set([
+  'workspace',
+  'category',
+  'domains',
+  'mode',
+  'name',
+  'tools',
+  'type',
+  'size',
+  'title',
+  'cap',
+  'spec',
+  'domain',
+  'base',
+]);
+
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (afterDoubleDash) {
+      positional.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
     if (arg === '-h' || arg === '--help') {
       flags.help = true;
       continue;
@@ -78,23 +103,29 @@ function parseArgs(argv) {
         const rawVal = arg.slice(eqIdx + 1);
         if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = rawVal !== 'false' && rawVal !== '0';
-        } else {
+        } else if (VALUE_FLAGS.has(key)) {
+          if (rawVal === '') fail(`Option "--${key}" requires a non-empty value.`);
           flags[key] = rawVal;
+        } else {
+          fail(`Unknown option "--${key}". Run \`vibe help\` for supported options.`);
         }
       } else {
         const key = arg.slice(2);
         if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = true;
-        } else {
+        } else if (VALUE_FLAGS.has(key)) {
           const next = argv[i + 1];
-          if (next !== undefined && !next.startsWith('--') && next !== '-h') {
-            flags[key] = next;
-            i++;
-          } else {
-            flags[key] = true;
+          if (next === undefined || next === '' || next === '--' || next === '-h' || next.startsWith('--')) {
+            fail(`Option "--${key}" requires a value.`);
           }
+          flags[key] = next;
+          i++;
+        } else {
+          fail(`Unknown option "--${key}". Run \`vibe help\` for supported options.`);
         }
       }
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      fail(`Unknown short option "${arg}". Run \`vibe help\` for supported options.`);
     } else {
       positional.push(arg);
     }
@@ -267,6 +298,8 @@ function parseSimpleYaml(text) {
       const child = {};
       top.container[key] = child;
       stack.push({ indent, container: child, parentKey: key });
+    } else if (rest === '{}') {
+      top.container[key] = {};
     } else if (rest.startsWith('[') && rest.endsWith(']')) {
       top.container[key] = parseFlowArray(rest);
     } else {
@@ -378,14 +411,22 @@ function suggestAlias(relPath, pack, usedAliases) {
   } else if (pack.startsWith('web-')) {
     candidate = 'web';
   } else {
-    candidate = path.basename(relPath).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    candidate = path
+      .basename(relPath)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '') || 'domain';
   }
 
   if (!usedAliases.has(candidate)) {
     usedAliases.add(candidate);
     return candidate;
   }
-  const fallback = path.basename(relPath).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  const fallback = path
+    .basename(relPath)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
   let finalName = fallback || `${candidate}-2`;
   let idx = 2;
   while (usedAliases.has(finalName)) {
@@ -512,8 +553,10 @@ function loadWorkspace(projectRoot, workspaceDir) {
   const cfgPath = path.join(workspaceDir, 'config.yaml');
   const config = parseSimpleYaml(fs.readFileSync(cfgPath, 'utf8'));
   const domains = {};
-  const rawDomains = config.domains || {};
+  const rawDomains =
+    config.domains && typeof config.domains === 'object' && !Array.isArray(config.domains) ? config.domains : {};
   for (const [alias, meta] of Object.entries(rawDomains)) {
+    if (!meta || typeof meta !== 'object') continue;
     const domainDir = path.join(workspaceDir, 'domains', alias);
     const domainYamlPath = path.join(domainDir, 'domain.yaml');
     const domainMeta = fs.existsSync(domainYamlPath)
@@ -699,6 +742,9 @@ function parseDomainsSpec(specStr, packs) {
 
 function resolveChangeDir(ws, changeId) {
   if (!changeId) fail('Missing <change-id>. Run `vibe status` to list active changes.');
+  if (changeId === '.' || changeId === '..' || changeId === 'archive' || /[\\/]/.test(changeId)) {
+    fail(`Invalid change id "${changeId}": must be a single change directory name inside changes/.`);
+  }
   const changesRoot = path.join(ws.workspaceDir, 'changes');
   const exact = path.join(changesRoot, changeId);
   if (fs.existsSync(exact) && fs.statSync(exact).isDirectory()) {
@@ -748,8 +794,8 @@ function parseChangeMetadata(changeDir) {
   const combinedText = existingTexts.map((e) => e.text).join('\n');
 
   const typeMatch =
-    combinedText.match(/\*\*Type\*\*:\s*`?([a-z]+)`?/i) ||
-    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:\s*`?([a-z]+)`?\s*\/\s*`?([SML])`?/i);
+    combinedText.match(/\*\*Type\*\*:[ \t]*`?([a-z]+)`?/i) ||
+    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:[ \t]*`?([a-z]+)`?[ \t]*\/[ \t]*`?([SML])`?/i);
   let type = typeMatch ? typeMatch[1].toLowerCase() : null;
   if (!type || !CHANGE_TYPES[type]) {
     if (fs.existsSync(path.join(changeDir, 'spike.md'))) type = 'spike';
@@ -761,10 +807,10 @@ function parseChangeMetadata(changeDir) {
   }
 
   const sizeMatch =
-    combinedText.match(/\*\*(?:Size|分级)\*\*:\s*`?([SML])`?/i) ||
-    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:\s*`?[a-z]+`?\s*\/\s*`?([SML])`?/i);
-  const domainsMatch = combinedText.match(/\*\*(?:Domains|涉及端)\*\*:\s*([^\n]+)/i);
-  const titleMatch = combinedText.match(/^#\s+[^:\n]+:\s*(.+)$/m);
+    combinedText.match(/\*\*(?:Size|分级)\*\*:[ \t]*`?([SML])`?/i) ||
+    combinedText.match(/\*\*Type\s*\/\s*Size\*\*:[ \t]*`?[a-z]+`?[ \t]*\/[ \t]*`?([SML])`?/i);
+  const domainsMatch = combinedText.match(/\*\*(?:Domains|涉及端)\*\*:[ \t]*([^\n]+)/i);
+  const titleMatch = combinedText.match(/^#\s+[^:\n]+:[ \t]*(.+)$/m);
   const size = sizeMatch ? sizeMatch[1].toUpperCase() : CHANGE_TYPES[type].defaultSize;
   const domains = domainsMatch
     ? domainsMatch[1]
@@ -795,14 +841,18 @@ function extractMarkdownSectionBullets(mdText, headingRegex) {
       continue;
     }
     if (!inside) continue;
+    if (!/^\s*-\s+/.test(line)) continue;
     if (/^\s*-\s*<!--/.test(line)) continue;
-    const backtickMatch = line.match(/^\s*-\s+`([^`\n]+)`/);
-    if (backtickMatch) {
-      const val = backtickMatch[1].trim();
-      if (val) items.push(val);
+    const strippedComments = line.replace(/<!--[\s\S]*?-->/g, '');
+    const backtickMatches = Array.from(strippedComments.matchAll(/`([^`\n]+)`/g));
+    if (backtickMatches.length > 0) {
+      for (const m of backtickMatches) {
+        const val = m[1].trim();
+        if (val) items.push(val);
+      }
       continue;
     }
-    const plainMatch = line.match(/^\s*-\s+([^\s<#（(]+)/);
+    const plainMatch = strippedComments.match(/^\s*-\s+([^\s<#（(]+)/);
     if (plainMatch) {
       const val = plainMatch[1].trim();
       if (val && !val.startsWith('<!--')) items.push(val);
@@ -823,11 +873,11 @@ function matchesPattern(filePath, pattern) {
   if (!rawPat) return false;
   if (rawPat === '.' || rawPat === './' || rawPat === '*' || rawPat === '**') return true;
 
-  const normPat = rawPat.replace(/^\.\//, '');
-  if (!normPat) return true;
+  const cleanPat = rawPat.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!cleanPat) return true;
 
-  if (normPat.includes('*') || normPat.includes('?')) {
-    const escaped = normPat
+  if (cleanPat.includes('*') || cleanPat.includes('?')) {
+    const escaped = cleanPat
       .replace(/[.+^${}()|[\]\\]/g, '\\$&')
       .replace(/\/\*\*\//g, '<<SLASH_GLOBSTAR>>')
       .replace(/^\*\*\//g, '<<LEAD_GLOBSTAR>>')
@@ -839,8 +889,7 @@ function matchesPattern(filePath, pattern) {
       .replace(/<<GLOBSTAR>>/g, '.*');
     return new RegExp(`^${escaped}$`).test(normFile) || new RegExp(`^${escaped}/`).test(normFile);
   }
-  const cleanDir = normPat.replace(/\/+$/, '');
-  return normFile === cleanDir || normFile.startsWith(`${cleanDir}/`);
+  return normFile === cleanPat || normFile.startsWith(`${cleanPat}/`);
 }
 
 function matchesHighRiskPattern(filePath, pattern) {
@@ -851,12 +900,31 @@ function matchesHighRiskPattern(filePath, pattern) {
   return false;
 }
 
+const GIT_MAX_BUFFER = 50 * 1024 * 1024;
+
 function collectGitModifiedFiles(ws, baseRef = null) {
   const files = new Set();
   let gitRepoCount = 0;
   let baseRefResolvedCount = 0;
+  const baseRefFailedRepos = [];
+  const childRepoRelPaths = new Set();
 
-  function readGitStatus(repoDir, prefix) {
+  const rootTop = resolveGitTopLevel(ws.projectRoot);
+  const realRootTop = rootTop && fs.existsSync(rootTop) ? fs.realpathSync(rootTop) : null;
+  const realProjectRoot = fs.realpathSync(ws.projectRoot);
+
+  for (const dom of Object.values(ws.domains)) {
+    if (dom.path === '.' || dom.path === '') continue;
+    const domAbs = path.resolve(ws.projectRoot, dom.path);
+    if (domAbs !== ws.projectRoot && fs.existsSync(domAbs)) {
+      const domTop = resolveGitTopLevel(domAbs);
+      if (domTop && domTop !== rootTop) {
+        childRepoRelPaths.add(dom.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+      }
+    }
+  }
+
+  function readGitStatus(repoDir, prefix, { skipChildGitlinks = false } = {}) {
     let repoTop;
     try {
       repoTop = execFileSync('git', ['rev-parse', '--show-toplevel'], {
@@ -873,68 +941,81 @@ function collectGitModifiedFiles(ws, baseRef = null) {
     const subPrefix = path.relative(realTop, realDir).replace(/\\/g, '/');
 
     const addRel = (raw) => {
-      const cleaned = raw.trim().replace(/^"(.*)"$/, '$1');
-      if (!cleaned) return;
-      let relInDir = cleaned;
-      if (subPrefix && subPrefix !== '.') {
-        if (cleaned !== subPrefix && !cleaned.startsWith(`${subPrefix}/`)) return;
-        relInDir = cleaned === subPrefix ? '' : cleaned.slice(subPrefix.length + 1);
+      if (!raw) return;
+      let relInDir = raw;
+      if (subPrefix && subPrefix !== '.' && !subPrefix.startsWith('..')) {
+        if (raw !== subPrefix && !raw.startsWith(`${subPrefix}/`)) return;
+        relInDir = raw === subPrefix ? '' : raw.slice(subPrefix.length + 1);
       }
       if (!relInDir) return;
+      if (skipChildGitlinks && childRepoRelPaths.has(relInDir.replace(/\/+$/, ''))) return;
       const fullRel = prefix ? path.posix.join(prefix.replace(/\\/g, '/'), relInDir) : relInDir;
       files.add(fullRel);
     };
 
     try {
-      const out = execFileSync('git', ['-c', 'core.quotePath=false', 'status', '--porcelain', '-uall'], {
+      const out = execFileSync('git', ['status', '--porcelain', '-z', '-uall'], {
         cwd: repoTop,
         encoding: 'utf8',
+        maxBuffer: GIT_MAX_BUFFER,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      for (const line of out.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const rawPath = line.slice(3).trim();
-        if (rawPath.includes(' -> ')) {
-          const [oldP, newP] = rawPath.split(' -> ');
-          addRel(oldP);
-          addRel(newP);
-        } else {
-          addRel(rawPath);
+      const tokens = out.split('\0');
+      for (let i = 0; i < tokens.length; i++) {
+        const rec = tokens[i];
+        if (!rec) continue;
+        const xy = rec.slice(0, 2);
+        const p1 = rec.slice(3);
+        addRel(p1);
+        if (xy.includes('R') || xy.includes('C')) {
+          const p2 = tokens[++i];
+          if (p2) addRel(p2);
         }
       }
-    } catch {
-      // Ignore inaccessible repo errors
+    } catch (e) {
+      fail(`git status failed in ${repoTop}: ${e.message}`);
     }
     if (baseRef) {
       try {
-        const diffOut = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseRef}...HEAD`], {
+        const diffOut = execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', `${baseRef}...HEAD`], {
           cwd: repoTop,
           encoding: 'utf8',
+          maxBuffer: GIT_MAX_BUFFER,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         baseRefResolvedCount++;
-        for (const line of diffOut.split(/\r?\n/)) addRel(line);
+        for (const p of diffOut.split('\0')) {
+          if (p) addRel(p);
+        }
       } catch {
-        // Base ref may not exist in every child repo
+        baseRefFailedRepos.push(prefix || '.');
       }
     }
   }
 
-  readGitStatus(ws.projectRoot, '');
-  const rootTop = resolveGitTopLevel(ws.projectRoot);
+  readGitStatus(ws.projectRoot, '', { skipChildGitlinks: true });
   for (const dom of Object.values(ws.domains)) {
     if (dom.path === '.' || dom.path === '') continue;
     const domAbs = path.resolve(ws.projectRoot, dom.path);
-    if (domAbs !== ws.projectRoot && fs.existsSync(domAbs)) {
-      const domTop = resolveGitTopLevel(domAbs);
-      if (domTop && domTop !== rootTop) {
-        readGitStatus(domAbs, dom.path);
-      }
+    if (domAbs === ws.projectRoot || !fs.existsSync(domAbs)) continue;
+    const domTop = resolveGitTopLevel(domAbs);
+    if (!domTop) continue;
+    const realDomTop = fs.realpathSync(domTop);
+    const realDomAbs = fs.realpathSync(domAbs);
+    const isSiblingOutsideRoot =
+      realDomTop === realRootTop && !realDomAbs.startsWith(realProjectRoot + path.sep);
+    if (domTop !== rootTop || isSiblingOutsideRoot) {
+      readGitStatus(domAbs, dom.path);
     }
   }
 
   if (baseRef && gitRepoCount > 0 && baseRefResolvedCount === 0) {
     fail(`Invalid --base ref "${baseRef}": could not resolve "${baseRef}...HEAD" in any repository.`);
+  }
+  if (baseRef && baseRefFailedRepos.length > 0 && baseRefResolvedCount > 0) {
+    console.warn(
+      c('yellow', `  [WARN] --base "${baseRef}" could not be resolved in repo(s): ${baseRefFailedRepos.join(', ')}`)
+    );
   }
 
   return Array.from(files).sort();
@@ -972,7 +1053,7 @@ ${c('cyan', 'Init Options:')}
   --no-git-exclude                        不写入 .git/info/exclude
   --name <project-name>                   项目名称 (默认取目录名)
   --tools <all|none|claude,cursor,copilot> 生成 5 行多工具指针文件 (root 模式默认 all, isolated 默认 none)
-  --copy-skills                           将 8 个主干 Skill 静态拷贝入项目目录 (默认复用全局软链，仅无全局安装的共享团队仓需要)
+  --copy-skills                           将 9 个主干 Skill 静态拷贝入项目目录 (默认复用全局软链，仅无全局安装的共享团队仓需要)
   --force                                 覆盖已存在的模板文件
 `);
 }
@@ -1021,12 +1102,6 @@ function cmdCaps(flags) {
     console.log('');
   }
   console.log(`Usage: ${c('cyan', 'vibe context <change-id> --cap server/database,server/redis')}  (or ${c('cyan', '--cap server')} for a whole category)`);
-}
-
-function extractCustomRedlines(existingText) {
-  if (!existingText) return '';
-  const m = existingText.match(/<!--\s*vibe:custom-redlines:start\s*-->([\s\S]*?)<!--\s*vibe:custom-redlines:end\s*-->/);
-  return m ? m[1].trim() : '';
 }
 
 function buildDomainRouterRows(wsRel, domainSpecs) {
@@ -1128,6 +1203,7 @@ function cmdInit(positional, flags) {
     { force }
   );
   writeTextFile(path.join(wsDir, 'glossary.md'), readTemplate('glossary.md'), { force });
+  writeTextFile(path.join(wsDir, 'adr', '_template.md'), readTemplate('adr-template.md'), { force });
 
   writeTextFile(
     path.join(wsDir, 'specs', '_contracts', 'INDEX.md'),
@@ -1199,10 +1275,23 @@ function cmdInit(positional, flags) {
   console.log(`  Domains:     ${domainSpecs.map((d) => `${d.alias}(${d.pack}->${d.relPath})`).join(', ')}`);
 }
 
+function inspectCustomRedlineMarkers(existingText) {
+  if (!existingText) return { valid: false, content: '' };
+  const starts = [...existingText.matchAll(/<!--\s*vibe:custom-redlines:start\s*-->/g)];
+  const ends = [...existingText.matchAll(/<!--\s*vibe:custom-redlines:end\s*-->/g)];
+  if (starts.length !== 1 || ends.length !== 1) return { valid: false, content: '' };
+  const startEnd = starts[0].index + starts[0][0].length;
+  if (ends[0].index < startEnd) return { valid: false, content: '' };
+  return { valid: true, content: existingText.slice(startEnd, ends[0].index).trim() };
+}
+
 function cmdSyncPacks(flags) {
   const ws = locateWorkspace(flags);
   const packs = getAvailablePacks();
   const force = Boolean(flags.force);
+
+  // Ensure adr/_template.md exists in upgraded workspaces
+  writeTextFile(path.join(ws.workspaceDir, 'adr', '_template.md'), readTemplate('adr-template.md'), { force: false });
 
   console.log(c('bold', `Syncing Domain Packs — ${ws.config.project_name || path.basename(ws.projectRoot)}\n`));
   for (const dom of Object.values(ws.domains)) {
@@ -1211,6 +1300,7 @@ function cmdSyncPacks(flags) {
       console.log(`  ${c('yellow', '[SKIP]')} ${dom.alias}: unknown pack "${dom.pack}"`);
       continue;
     }
+    ensureDir(dom.domainDir);
     for (const fileName of ['verify-checklist.md', 'patterns.md']) {
       const src = path.join(packObj.dir, fileName);
       const dest = path.join(dom.domainDir, fileName);
@@ -1261,29 +1351,27 @@ function cmdSyncPacks(flags) {
     console.log(`  ${c('dim', '[KEPT]')}    ${dom.alias}: rules.md & domain.yaml preserved (project customizations untouched)`);
   }
 
-  // Optional root router refresh (--router) preserving custom redlines & protecting unmanaged legacy AGENTS.md
+  // Optional root router refresh (--router) preserving custom redlines & protecting missing/malformed markers
   const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
   const rootAgentsPath = path.resolve(ws.projectRoot, rootAgentsRel);
   const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
   const existingRouterText = fs.existsSync(rootAgentsPath) ? fs.readFileSync(rootAgentsPath, 'utf8') : '';
   const currentVerMatch = existingRouterText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
   const currentVer = currentVerMatch ? currentVerMatch[1] : null;
-  const hasCustomMarkers =
-    /<!--\s*vibe:custom-redlines:start\s*-->/.test(existingRouterText) &&
-    /<!--\s*vibe:custom-redlines:end\s*-->/.test(existingRouterText);
+  const markerInfo = inspectCustomRedlineMarkers(existingRouterText);
 
   if (flags.router) {
-    if (existingRouterText.trim().length > 0 && !currentVer && !hasCustomMarkers) {
+    if (existingRouterText.trim().length > 0 && !markerInfo.valid) {
       if (!force) {
         fail(
-          `Refusing to overwrite legacy/custom ${rootAgentsRel} (missing vibe-router-version & custom-redlines markers). Review it first or re-run with \`vibe sync-packs --router --force\` (a .bak backup will be saved).`
+          `Refusing to overwrite ${rootAgentsRel} (missing or malformed custom-redlines markers). Review it first or re-run with \`vibe sync-packs --router --force\` (a .bak backup will be saved).`
         );
       }
       const bakPath = `${rootAgentsPath}.bak`;
       fs.writeFileSync(bakPath, existingRouterText, 'utf8');
       console.log(`  ${c('yellow', '[BACKUP]')}  Saved previous ${rootAgentsRel} to ${path.relative(ws.projectRoot, bakPath)}`);
     }
-    const customRedlines = extractCustomRedlines(existingRouterText);
+    const customRedlines = markerInfo.valid ? markerInfo.content : '';
     const domainSpecs = Object.values(ws.domains).map((d) => ({
       alias: d.alias,
       pack: d.pack,
@@ -1424,8 +1512,8 @@ function cmdNew(positional, flags) {
   const slug = rawSlug
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  if (!slug) {
+    .replace(/^[-_]+|[-_]+$/g, '');
+  if (!slug || !/^[a-z0-9]/.test(slug)) {
     fail(`Invalid slug "${rawSlug}": must contain at least one ASCII letter or digit (e.g. "order-export").`);
   }
 
@@ -1434,12 +1522,19 @@ function cmdNew(positional, flags) {
     fail(`Invalid --type "${type}". Must be one of: ${Object.keys(CHANGE_TYPES).join(', ')}.`);
   }
 
-  const requestedDomains = flags.domains
-    ? String(flags.domains)
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : Object.keys(ws.domains);
+  const requestedDomains = Array.from(
+    new Set(
+      flags.domains
+        ? String(flags.domains)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : Object.keys(ws.domains)
+    )
+  );
+  if (requestedDomains.length === 0) {
+    fail(`No domains specified or configured. Pass --domains <d1,d2> (configured: ${Object.keys(ws.domains).join(', ') || 'none'}).`);
+  }
 
   for (const d of requestedDomains) {
     if (!ws.domains[d]) {
@@ -1576,14 +1671,14 @@ function cmdStatus(flags) {
     let breaker = '-';
     if (fs.existsSync(handoffPath)) {
       const ht = fs.readFileSync(handoffPath, 'utf8');
-      const sm = ht.match(/\*\*当前阶段\*\*:\s*([^\n]+)/);
-      const bm = ht.match(/\*\*两轮熔断状态\*\*:\s*`?([^`\n(]+)`?/);
+      const sm = ht.match(/\*\*当前阶段\*\*:[ \t]*([^\n]+)/);
+      const bm = ht.match(/\*\*两轮熔断状态\*\*:[ \t]*`?([^`\n(]+)`?/);
       if (sm) stage = sm[1].trim();
       if (bm) breaker = bm[1].trim();
     } else if (type === 'fix') {
       const rcaPath = path.join(chDir, 'rca.md');
       if (fs.existsSync(rcaPath)) {
-        const bm = fs.readFileSync(rcaPath, 'utf8').match(/\*\*两轮熔断状态\*\*:\s*`?([^`\n(]+)`?/);
+        const bm = fs.readFileSync(rcaPath, 'utf8').match(/\*\*两轮熔断状态\*\*:[ \t]*`?([^`\n(]+)`?/);
         if (bm) breaker = bm[1].trim();
       }
     }
@@ -1636,10 +1731,21 @@ function cmdContext(positional, flags) {
   const { id, dir } = resolveChangeDir(ws, positional[0]);
   const { type, size, domains } = parseChangeMetadata(dir);
   const targetDomains = flags.domain
-    ? String(flags.domain)
-        .split(',')
-        .map((s) => s.trim())
+    ? Array.from(
+        new Set(
+          String(flags.domain)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      )
     : domains;
+
+  for (const d of targetDomains) {
+    if (!ws.domains[d]) {
+      fail(`Unknown domain "${d}". Configured domains: ${Object.keys(ws.domains).join(', ')}`);
+    }
+  }
 
   const rel = (abs) => path.relative(ws.projectRoot, abs).replace(/\\/g, '/');
   const readOrder = [];
@@ -1666,6 +1772,20 @@ function cmdContext(positional, flags) {
   pushIfExists(path.join(dir, 'proposal.md'), '验收标准 (AC)、Non-Goals 与 Anti-Goals');
   pushIfExists(path.join(dir, 'design.md'), '复用清单与公共模块影响面');
 
+  const changeSpecsDir = path.join(dir, 'specs');
+  if (fs.existsSync(changeSpecsDir)) {
+    const walkChangeSpecs = (curDir) => {
+      for (const entry of fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const full = path.join(curDir, entry.name);
+        if (entry.isDirectory()) walkChangeSpecs(full);
+        else if (entry.isFile() && entry.name === 'spec.md') {
+          pushIfExists(full, 'Delta Spec 增量规格（归档时合并入活规格）');
+        }
+      }
+    };
+    walkChangeSpecs(changeSpecsDir);
+  }
+
   const capIndex = getAvailableCapabilities();
   const packs = getAvailablePacks();
   const includePatterns = Boolean(flags.patterns) || size === 'L';
@@ -1682,10 +1802,7 @@ function cmdContext(positional, flags) {
       if (fs.existsSync(dom.patternsPath)) {
         pushIfExists(dom.patternsPath, `[${d}] 本端目录树与黄金代码范例`);
       } else if (packs[dom.pack] && fs.existsSync(path.join(packs[dom.pack].dir, 'patterns.md'))) {
-        readOrder.push({
-          file: path.join(packs[dom.pack].dir, 'patterns.md'),
-          note: `[${d}] 本端目录树与黄金代码范例（套件全局）`,
-        });
+        pushUnique(path.join(packs[dom.pack].dir, 'patterns.md'), `[${d}] 本端目录树与黄金代码范例（套件全局）`);
       }
     }
     const domRefsDir = fs.existsSync(path.join(dom.domainDir, 'references'))
@@ -1731,14 +1848,11 @@ function cmdContext(positional, flags) {
 
   const resolvedCaps = resolveCapabilityTokens(rawCapTokens, capIndex);
   for (const capObj of resolvedCaps) {
-    readOrder.push({
-      file: capObj.filePath,
-      note: `[capability:${capObj.category}] ${capObj.title}`,
-    });
+    pushUnique(capObj.filePath, `[capability:${capObj.category}] ${capObj.title}`);
     if (capObj.refs && capObj.refs.length > 0) {
       if (includeRefs) {
         for (const rf of capObj.refs) {
-          readOrder.push({ file: rf, note: `[capability:${capObj.id}:ref] ${path.basename(rf)}` });
+          pushUnique(rf, `[capability:${capObj.id}:ref] ${path.basename(rf)}`);
         }
       } else {
         availableRefHints.push(`${capObj.id} (${capObj.refs.length} refs)`);
@@ -1757,10 +1871,12 @@ function cmdContext(positional, flags) {
   }
 
   if (suggestedCaps.size > 0 && resolvedCaps.length === 0) {
-    const listStr = Array.from(suggestedCaps).join(',');
+    const listArr = Array.from(suggestedCaps);
+    const listStr = listArr.join(',');
+    const exampleCaps = listArr.slice(0, 2).join(',');
     console.log(`\n${c('yellow', '按需挂载公共能力卡（命中 DB/Redis/安全/导航/发版或跨端功能时追加加载）：')}`);
     console.log(`  推荐能力卡: ${listStr}`);
-    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap server/database,server/redis [--patterns] [--refs]`)}`);
+    console.log(`  挂载命令:   ${c('cyan', `vibe context ${id} --cap ${exampleCaps} [--patterns] [--refs]`)}`);
   }
 
   const extraRule =
@@ -1777,10 +1893,10 @@ function cmdContext(positional, flags) {
 }
 
 const SECRET_RULES = [
-  { label: 'API Key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
-  { label: 'AWS Access Key (AKIA...)', regex: /\bAKIA[0-9A-Z]{16}\b/ },
-  { label: 'GitHub Token (ghp_/gho_/...)', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
-  { label: 'Private Key Header', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
+  { label: 'API Key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{20,}\b/g },
+  { label: 'AWS Access Key (AKIA...)', regex: /\bAKIA[0-9A-Z]{16}\b/g },
+  { label: 'GitHub Token (ghp_/gho_/...)', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g },
+  { label: 'Private Key Header', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g },
 ];
 
 const LINTER_CONFIG_BASENAMES = [
@@ -1807,11 +1923,11 @@ function scanBufferForSecrets(buf) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     for (const rule of SECRET_RULES) {
-      const m = line.match(rule.regex);
-      if (!m) continue;
-      const token = m[0];
-      if (/example|placeholder|dummy|your[_-]?key|xxxx/i.test(token)) continue;
-      hits.push({ line: i + 1, label: rule.label });
+      for (const m of line.matchAll(rule.regex)) {
+        const token = m[0];
+        if (/example|placeholder|dummy|your[_-]?key|xxxx/i.test(token)) continue;
+        hits.push({ line: i + 1, label: rule.label });
+      }
     }
   }
   return hits;
@@ -2047,11 +2163,35 @@ function cmdArchive(positional, flags) {
   if (fs.existsSync(archiveDest)) fail(`Archive target already exists: ${archiveDest}`);
 
   if (!force) {
+    if (type !== 'hotfix' && type !== 'spike' && !fs.existsSync(tasksPath)) {
+      fail(`Archive blocked: missing required tasks.md (or pass --force).`);
+    }
     if (fs.existsSync(tasksPath)) {
       const { done, total } = countTasks(fs.readFileSync(tasksPath, 'utf8'));
       if (total > 0 && done < total) {
         fail(`Archive blocked: tasks.md has ${total - done} unchecked task(s) (${done}/${total}). Complete them or pass --force.`);
       }
+    }
+
+    // Check delta specs for unfilled TODOs before merging into permanent living specs
+    const checkSpecsDir = path.join(dir, 'specs');
+    if (fs.existsSync(checkSpecsDir)) {
+      const checkDeltaSpecs = (curDir, relPrefix) => {
+        for (const entry of fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const full = path.join(curDir, entry.name);
+          if (entry.isDirectory()) {
+            checkDeltaSpecs(full, relPrefix ? `${relPrefix}/${entry.name}` : entry.name);
+          } else if (entry.isFile() && entry.name === 'spec.md') {
+            const specTodos = (fs.readFileSync(full, 'utf8').match(/<!--\s*TODO/g) || []).length;
+            if (specTodos > 0) {
+              fail(
+                `Archive blocked: specs/${relPrefix ? `${relPrefix}/` : ''}spec.md still contains ${specTodos} unfilled <!-- TODO --> placeholder(s). Complete Delta Spec before merging into living specs or pass --force.`
+              );
+            }
+          }
+        }
+      };
+      checkDeltaSpecs(checkSpecsDir, '');
     }
 
     if (type === 'spike') {
@@ -2107,7 +2247,7 @@ function cmdArchive(positional, flags) {
         `# ADR-${id}: ${title}`,
         '',
         `- **日期**：${todayStr()}`,
-        `- **状态**：Accepted（由 Spike \`${id}\` 归档生成）`,
+        `- **状态**：Proposed（草案，由 Spike \`${id}\` 归档生成，待确认）`,
         `- **涉及端**：${domains.join(', ') || '-'}`,
         `- **来源预研单**：\`changes/archive/${id}/spike.md\``,
         '',
@@ -2194,7 +2334,7 @@ function resolveGitHooksPath(cwd = process.cwd()) {
   const repoTop = resolveGitTopLevel(cwd);
   if (!repoTop) return null;
   try {
-    const custom = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+    const custom = execFileSync('git', ['config', '--path', '--get', 'core.hooksPath'], {
       cwd: repoTop,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -2299,24 +2439,32 @@ function cmdHook(positional, flags) {
   if (action === 'run-pre-commit') {
     const strict = Boolean(flags.strict);
     const repoTop = resolveGitTopLevel(process.cwd()) || process.cwd();
-    let staged = [];
+    let stagedForSecrets = [];
+    let stagedForScope = [];
     try {
-      const out = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
-        cwd: repoTop,
-        encoding: 'utf8',
-      });
-      staged = out
-        .split(/\r?\n/)
-        .map((s) => s.trim().replace(/^"(.*)"$/, '$1'))
-        .filter(Boolean);
-    } catch {
+      const outSecrets = execFileSync(
+        'git',
+        ['diff', '--cached', '-z', '--name-only', '--diff-filter=ACMR'],
+        { cwd: repoTop, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }
+      );
+      stagedForSecrets = outSecrets.split('\0').filter(Boolean);
+
+      const outScope = execFileSync(
+        'git',
+        ['diff', '--cached', '-z', '--no-renames', '--name-only'],
+        { cwd: repoTop, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }
+      );
+      stagedForScope = outScope.split('\0').filter(Boolean);
+    } catch (e) {
+      console.error(c(strict ? 'red' : 'yellow', `[vibe pre-commit] ${strict ? 'BLOCKED' : 'WARN'}: git diff --cached failed: ${e.message}`));
+      if (strict) process.exit(1);
       process.exit(0);
     }
-    if (staged.length === 0) process.exit(0);
+    if (stagedForSecrets.length === 0 && stagedForScope.length === 0) process.exit(0);
 
     // Always scan STAGED index blobs (immune to working-tree divergence / git add -p bypass)
     const secretHits = [];
-    for (const file of staged) {
+    for (const file of stagedForSecrets) {
       for (const s of scanStagedBlobForSecrets(repoTop, file)) {
         secretHits.push({ file, line: s.line, label: s.label });
       }
@@ -2336,7 +2484,7 @@ function cmdHook(positional, flags) {
         : [];
       const relPrefix = path.relative(fs.realpathSync(ws.projectRoot), fs.realpathSync(repoTop)).replace(/\\/g, '/');
       const toWsRel = (f) => (relPrefix && relPrefix !== '.' && !relPrefix.startsWith('..') ? path.posix.join(relPrefix, f) : f);
-      const businessStaged = staged.map(toWsRel).filter((f) => !isManagedControlFile(ws, f));
+      const businessStaged = stagedForScope.map(toWsRel).filter((f) => !isManagedControlFile(ws, f));
 
       if (active.length > 1) {
         console.warn(
@@ -2397,7 +2545,7 @@ function cmdHook(positional, flags) {
       }
     }
 
-    console.log(c('green', `[vibe pre-commit] PASS (${staged.length} staged file(s) scanned)`));
+    console.log(c('green', `[vibe pre-commit] PASS (${stagedForScope.length} staged file(s) scanned)`));
     return;
   }
 
@@ -2417,15 +2565,34 @@ const EXPORT_ALLOWLIST = [
   '.gitignore',
 ];
 
+function resolveRealTargetPath(destAbs) {
+  let probe = destAbs;
+  const tail = [];
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(path.basename(probe));
+    probe = parent;
+  }
+  const realBase = fs.existsSync(probe) ? fs.realpathSync(probe) : probe;
+  return path.join(realBase, ...tail);
+}
+
 function cmdExport(positional, flags) {
   const dest = positional[0];
   if (!dest) fail('Usage: vibe export <dest-dir> [--force]');
   const destAbs = path.resolve(dest);
-  if (destAbs === KIT_DIR || destAbs.startsWith(KIT_DIR + path.sep)) {
+  const realDest = resolveRealTargetPath(destAbs);
+  if (realDest === KIT_DIR || realDest.startsWith(KIT_DIR + path.sep)) {
     fail(`Refusing to export kit into itself or its subdirectory: ${destAbs}`);
   }
-  if (fs.existsSync(destAbs) && !flags.force && fs.readdirSync(destAbs).length > 0) {
-    fail(`Destination directory is not empty: ${destAbs} (use --force to overwrite)`);
+  if (fs.existsSync(destAbs)) {
+    if (!fs.statSync(destAbs).isDirectory()) {
+      fail(`Export destination exists and is not a directory: ${destAbs}`);
+    }
+    if (!flags.force && fs.readdirSync(destAbs).length > 0) {
+      fail(`Destination directory is not empty: ${destAbs} (use --force to overwrite)`);
+    }
   }
   ensureDir(destAbs);
   for (const item of EXPORT_ALLOWLIST) {

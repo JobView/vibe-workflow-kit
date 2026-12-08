@@ -27,7 +27,7 @@
 - **Interfaces**: `Consumes:` 无 / `Produces:` <!-- TODO: 精确方法签名、接口路径或导出类型，防止跨切片命名漂移 -->
 - [ ] <!-- TODO: [backend] 具体原子任务 + 涉及文件 -->
 - [ ] <!-- TODO: [admin/web/mobile] 具体原子任务 + 涉及文件 -->
-- [ ] 切片内验证通过并刷新 `handoff.md`
+- [ ] 切片内验证通过（M/L 级同步刷新 `handoff.md`）
 
 ### Slice 2: <!-- TODO: 边界/异常场景与补齐 -->
 - **Interfaces**: `Consumes:` Slice 1 产出 / `Produces:` <!-- TODO -->

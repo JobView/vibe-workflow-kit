@@ -22,10 +22,9 @@ for arg in "$@"; do
   esac
 done
 
-chmod +x "${KIT_DIR}/bin/vibe"
-
-# Check Node.js runtime >= 18 when installing
+# Check Node.js runtime >= 18 and ensure executable bit only when installing
 if [ "$UNINSTALL" = "0" ]; then
+  chmod +x "${KIT_DIR}/bin/vibe"
   if ! command -v node >/dev/null 2>&1; then
     echo "WARNING: Node.js (>= 18.1) not found in PATH; vibe CLI requires Node.js >= 18.1." >&2
   else
@@ -41,7 +40,11 @@ declare -a SKILL_TARGETS=()
 add_skill_target() {
   local dir="$1"
   local create_if_missing="${2:-0}"
-  if [ "$create_if_missing" = "1" ] && [ ! -e "$dir" ]; then
+  if [ -L "$dir" ] && [ ! -e "$dir" ]; then
+    echo "  [WARN]    Skipping broken symlink: $dir -> $(readlink "$dir")" >&2
+    return 0
+  fi
+  if [ "$create_if_missing" = "1" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
     mkdir -p "$dir"
   fi
   [ -d "$dir" ] || return 0
@@ -103,6 +106,14 @@ unlink_if_owned() {
       "${KIT_DIR}"/*)
         rm -f "$dest"
         echo "  [REMOVED] $dest"
+        ;;
+      *vibe-workflow-kit/*)
+        if [ "$FORCE" = "1" ]; then
+          rm -f "$dest"
+          echo "  [REMOVED] $dest (stale link -> $cur)"
+        else
+          echo "  [WARN]    $dest points to another/moved kit path ($cur); pass --uninstall --force to remove" >&2
+        fi
         ;;
     esac
   fi

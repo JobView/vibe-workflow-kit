@@ -46,7 +46,8 @@
 | **M 级（标准）** | 单端常规需求或 2 端联动 | `workflow-grill` → `vibe new --size M` →（跨端先走 `workflow-integrate` Step 1 冻 `contract.md`）→ `workflow-slice` → 切片实现（跨端后端先行自测再接消费端）→ `workflow-close-retro` |
 | **L 级（复杂/高危）** | ≥ 3 端联动、新模块、DB 迁移、资金/权限/多租户/公共基类 | 全套 7 工件 + `workflow-grill`（含 L 级盲审）→ `workflow-integrate` → `workflow-slice` → 独立上下文逐切片实现 → **`workflow-audit`（只读审计 + 逐项决策 + 独立复核）** → `workflow-close-retro` |
 
-## 6. 两个强制保护协议
+## 6. 三个强制保护与协作协议
 
+- **独立功能子代理协作（`workflow-subagent`）**：独立功能切片、契约冻结后多端独立目录、多独立 Bug 并行排查及 L 级独立审计，优先派干净上下文子代理完成（仅传文件路径不贴历史、严禁子代理套娃、严禁并行改重叠文件；四态回报 `DONE`/`DONE_WITH_CONCERNS`/`NEEDS_CONTEXT`/`BLOCKED`）。
 - **跨工具/跨会话无缝接力（`workflow-handoff`）**：压缩后信账本（`handoff.md` + `git log`）不信脑子；接手先跑 `{{VIBE_BIN}} context <change-id>` 仅传文件路径；执行期小歧义按 `Ruling` 记账推进，仅 4 类硬红线停等人类。
 - **系统排错与两轮熔断（`workflow-debug-breaker`）**：`fix` 场景按四步法（三证据 → 逆向溯源 → RED 测试 → 源头修复+纵深防御）；同一报错**连续 2 轮无进展立刻熔断停手**，连败牵出新问题须质疑架构。

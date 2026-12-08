@@ -31,8 +31,8 @@ description: 需求源头拷问与对齐。在开发新需求、存量改造或�
 3. **逐轮拷问与路线拍板**：聚焦四类盲区——边界条件、存量兼容、权限/多租户/资金风险、Non-Goals & Anti-Goals；对比候选路线并确认方向。
 4. **落盘冻结与 L 级盲审（Builder Check）**：
    - 运行 `vibe new <slug> --type feat --size <S|M|L> --domains <d1,d2> --title "<标题>"`；
-   - 填写 `proposal.md`（含 Anti-Goals、Approaches 与默认假设声明），同步更新 `glossary.md` 或参照 `templates/adr-template.md` 追加决策至 `adr/`；
-   - **L 级强制盲审自查**：写完 `proposal.md` + `design.md` 后，以“未看过聊天记录的陌生工程师”视角（或派只读子代理）仅读文档，专门挑出**“哪些地方必须靠猜、且猜错会出大事”**；把仅用户能拍板的项一次性补问后，再交用户终审并交棒 `workflow-slice`。
+   - 填写 `proposal.md`（含 Anti-Goals、Approaches 与默认假设声明），同步更新 `glossary.md` 或参照工作区 `adr/_template.md` 追加决策至 `adr/`；
+   - **L 级需求盲审自查**：写完 `proposal.md`（及跨端契约草案）后，以“未看过聊天记录的陌生工程师”视角（或按 `workflow-subagent` 派只读子代理）仅读文档，专门挑出**“哪些地方必须靠猜、且猜错会出大事”**；把仅用户能拍板的项一次性补问后，再交用户终审并交棒 `workflow-slice`（`design.md` 盲审在 `workflow-slice` 末尾执行）。
 
 ## 反合理化红旗速查（脑中出现左列念头 → 立刻按右列纠正）
 
