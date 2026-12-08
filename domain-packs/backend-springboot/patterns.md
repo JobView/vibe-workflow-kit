@@ -5,7 +5,7 @@
 ## 1. 推荐目录树
 ```text
 src/main/kotlin/<pkg>/
-├── controller/       # 轻薄 REST 入口（@Valid 强类型 DTO + ResResult）
+├── controller/       # 轻薄 REST 入口（@Valid 强类型 DTO + 统一 ApiResponse）
 ├── service/          # 业务编排与事务边界（外部调用放事务外）
 ├── mapper/           # BaseMapper<T> + 原生 @Select（含已删/复杂聚合）
 ├── model/
@@ -38,9 +38,9 @@ interface OrderMapper : BaseMapper<OrderEntity> {
 // 3) Controller 轻薄 + 强类型入参 + 租户隔离下沉 Service
 @RestController
 @RequestMapping("/api/v1/orders")
-class OrderController(private val orderService: OrderService) : BaseAdminController() {
+class OrderController(private val orderService: OrderService) : BaseController() {
     @PostMapping
-    fun create(@Valid @RequestBody req: CreateOrderReq): ResResult<OrderResp> =
-        resSuccess(orderService.create(currentEnterpriseId, currentUserId, req))
+    fun create(@Valid @RequestBody req: CreateOrderReq): ApiResponse<OrderResp> =
+        ApiResponse.ok(orderService.create(currentTenantId, currentUserId, req))
 }
 ```

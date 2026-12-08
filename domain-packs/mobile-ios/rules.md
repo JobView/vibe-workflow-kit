@@ -1,6 +1,6 @@
 # iOS 原生垂直规范（Swift + SwiftUI / UIKit）
 
-> **篇幅预算**：≤ 120 行。改 iOS 原生代码前必须加载本文件；项目定制条款追加至第 6 节。
+> **篇幅预算**：≤ 120 行。移动端公共准则见能力卡：`mobile/ui-nav`、`mobile/network-offline`、`mobile/release-device`；标准目录树与黄金样板见 `patterns.md`；项目定制条款追加至末尾「项目定制条款」一节。
 
 ## 1. 单一 UI 底座与设计令牌纪律
 - 统一复用项目唯一导航容器、标题栏、Loading 与转场样式，差异走参数扩展，严禁各页面另造风格冲突的平行组件。

@@ -1,5 +1,5 @@
 # Vibe Workflow Workspace Config
-# 由 .vibe/kit/bin/vibe 解析，保持简洁键值结构
+# 由 vibe CLI 解析，保持简洁键值结构
 
 project_name: "{{PROJECT_NAME}}"
 workspace_mode: "{{WORKSPACE_MODE}}"

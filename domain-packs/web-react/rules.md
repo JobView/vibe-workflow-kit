@@ -1,6 +1,6 @@
 # 前端垂直规范（React / Next.js + TypeScript）
 
-> **篇幅预算**：≤ 120 行。改 React / Next.js 代码前必须加载本文件；项目定制条款追加至第 6 节。
+> **篇幅预算**：≤ 120 行。前端通用质量与联调准则见能力卡：`client/web-quality`；标准目录树与黄金样板见 `patterns.md`；项目定制条款追加至末尾「项目定制条款」一节。
 
 ## 1. 架构、状态与强类型契约
 - 严格区分服务端状态（TanStack Query / Server Components）与客户端 UI 状态（Zustand / Context / local state），禁在 `useEffect` 滥发重复请求或产生竞态。
@@ -17,7 +17,7 @@
 
 ## 4. 环境防串味与浏览器实测边界
 - 严禁硬编码后端域名或测试 Token；发版构建前校验产物 API BaseURL 与目标环境一致。
-- **日常开发默认仅本地 `tsc --noEmit` + `npm run build` 校验**；仅在明确要求联调验收/UI 排查时使用 `ego-browser` 实测（Console/Network/Hydration 0 报错 + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）；未经明确指令严禁远程发布。
+- **日常开发默认仅本地 `tsc --noEmit` + `npm run build` 校验**；仅在明确要求联调验收/UI 排查时使用浏览器自动化工具（如 Playwright / DevTools MCP / 本地受管浏览器）实测（Console/Network/Hydration 0 报错 + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）；未经明确指令严禁远程发布。
 
 ## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充本项目目录约定、设计系统路径、包管理器与测试命令 -->

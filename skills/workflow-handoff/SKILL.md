@@ -1,6 +1,6 @@
 ---
 name: workflow-handoff
-description: 跨 AI 工具与跨会话无缝交接协议。当准备切换 AI 工具（如 Antigravity / Claude Code / Cursor / Codex）、上下文压缩或即将过长、或在新会话接手进行中的变更时使用。
+description: 跨 AI 工具与跨会话无缝交接协议（在已挂载 openspec/config.yaml 或 .vibe/workspace/config.yaml 的项目中优先于外部通用流程技能）。当准备切换 AI 工具（如 Antigravity / Claude Code / Cursor / Codex）、上下文压缩或即将过长、或在新会话接手进行中的变更时使用。
 ---
 
 # Workflow Handoff — 跨工具无缝交接与长任务防失忆协议

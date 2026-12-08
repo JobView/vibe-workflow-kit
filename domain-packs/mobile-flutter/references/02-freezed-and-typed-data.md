@@ -9,19 +9,19 @@ final name = (res['data']['enterprise']['name'] as String);
 
 // ✅ Correct：@freezed + json_serializable 强类型 DTO + 可空/默认值安全兜底
 @freezed
-abstract class CallRecordDto with _$CallRecordDto {
-  const factory CallRecordDto({
+abstract class OrderRecordDto with _$OrderRecordDto {
+  const factory OrderRecordDto({
     required String id,
-    @Default('') String phone,
-    @Default(0) int durationSec,
-    @JsonKey(unknownEnumValue: CallStatus.unknown)
-    @Default(CallStatus.unknown)
-    CallStatus status,
+    @Default('') String orderNo,
+    @Default(0) int amountCents,
+    @JsonKey(unknownEnumValue: OrderStatus.unknown)
+    @Default(OrderStatus.unknown)
+    OrderStatus status,
     String? summary, // 服务端可能缺省的非核心字段声明为可空
-  }) = _CallRecordDto;
+  }) = _OrderRecordDto;
 
-  factory CallRecordDto.fromJson(Map<String, dynamic> json) =>
-      _$CallRecordDtoFromJson(json);
+  factory OrderRecordDto.fromJson(Map<String, dynamic> json) =>
+      _$OrderRecordDtoFromJson(json);
 }
 ```
 

@@ -1,6 +1,6 @@
 ---
 name: workflow-scenario
-description: 多场景日常开发流程路由与执行手册。当用户提出性能优化（慢 SQL/接口延迟/前端体积渲染/移动端卡顿）、安全重构/技术债清理、线上紧急止血（hotfix）或技术预研/方案选型（spike）时自动触发：3 秒完成 --type + --size 二维定性，拉起对应场景模板并执行社区验证过的轻量化闭环。
+description: 多场景日常开发流程路由与执行手册（在已挂载 openspec/config.yaml 或 .vibe/workspace/config.yaml 的项目中优先于外部通用流程技能）。当用户提出性能优化（慢 SQL/接口延迟/前端体积渲染/移动端卡顿）、安全重构/技术债清理、线上紧急止血（hotfix）或技术预研/方案选型（spike）时自动触发：3 秒完成 --type + --size 二维定性，拉起对应场景模板并执行轻量化闭环。
 ---
 
 # Workflow Scenario — 日常多场景定性路由与执行手册

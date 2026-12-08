@@ -25,5 +25,5 @@
 - 暂无
 
 ## 4. 下一步明确起点
-- **先读文件**（只传文件路径，不贴历史长文）：`changes/{{CHANGE_ID}}/tasks.md`{{CONTRACT_HINT}}
+- **先读文件**（只传文件路径，不贴历史长文）：`{{WORKSPACE_REL}}/changes/{{CHANGE_ID}}/tasks.md`{{SCENARIO_HINT}}{{CONTRACT_HINT}}
 - **下一步动作**: <!-- 写清楚下一条具体要执行的任务 -->

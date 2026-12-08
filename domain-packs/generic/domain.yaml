@@ -5,7 +5,7 @@ default_stack: "<!-- TODO: 填写本端锁定技术栈 -->"
 starter_template: ""
 capabilities: []
 verify_commands:
-  - "echo 'TODO: configure verify command in domains/<alias>/domain.yaml'"
+  - "echo 'TODO: configure real verify command in domains/<alias>/domain.yaml' >&2 && exit 1"
 high_risk_patterns:
   - "auth"
   - "security"

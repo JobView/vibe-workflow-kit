@@ -5,6 +5,10 @@ description: 多端联调与发布一致性协议。当 M/L 级需求涉及 ≥ 
 
 # Workflow Integrate — 多端联调与发布一致性协议
 
+## 第 0 步：自动挂载工作区（孤岛防失明 & 流程优先级）
+- 联调前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，**自动读取**根路由（`AGENTS.md` / `AGENTS.pilot.md`）与 `project-map.md`，并由 AI 主动替用户执行 `vibe` 命令。
+- 已挂载 Vibe 控制面的项目内，统一以本套 `vibe` 工作流与 `workflow-*` 技能为准，不混用其他外部流程技能的私有目录或重型仪式。
+
 ## 何时使用
 - 任何涉及 **≥ 2 个端**协作的 M / L 级变更（后端 + Web/管理端/小程序/Android/iOS/Flutter）；
 - 涉及跨端业务指标统计、状态机筛选、认证透传或新旧端版本兼容的变更。

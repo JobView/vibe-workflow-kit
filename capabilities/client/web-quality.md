@@ -16,7 +16,7 @@
 
 ## 4. 浏览器实测与日常开发分工边界
 - **日常开发**：默认只跑本地 `typecheck` + `build` 校验，不自动执行耗时浏览器走查；
-- **显式联调 / 视觉验收 / 工单闭环**：优先使用 `ego-browser`（DOM snapshot + Console 0 新增报错 + Network 0 非预期 4xx/5xx + 截图留证）；遇无凭证登录/验证码/2FA 主动交权，严禁整库清 Cookie/Cache。
+- **显式联调 / 视觉验收 / 工单闭环**：使用浏览器自动化工具（如 Playwright / Chrome DevTools MCP / 本地受管浏览器）实测（DOM snapshot + Console 0 新增报错 + Network 0 非预期 4xx/5xx + 截图留证）；遇无凭证登录/验证码/2FA 主动交权，严禁整库清 Cookie/Cache。
 
 ## 黄金范例（构建产物 API Host 防串味检查脚本骨架）
 ```js

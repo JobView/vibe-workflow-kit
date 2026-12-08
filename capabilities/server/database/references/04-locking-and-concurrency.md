@@ -6,20 +6,20 @@
 ```kotlin
 // ❌ Incorrect：在 @Transactional 内调外部支付/云 API
 @Transactional(rollbackFor = [Exception::class])
-fun openSeat(entId: String, empId: String) {
-    val seat = seatMapper.insertPending(entId, empId)
-    val remoteId = aliyunClient.createUser(seat) // 慢请求长期持锁占连接！
-    seatMapper.markActive(seat.id, remoteId)
+fun provisionAccount(tenantId: String, userId: String) {
+    val account = accountMapper.insertPending(tenantId, userId)
+    val remoteId = externalClient.createAccount(account) // 慢请求长期持锁占连接！
+    accountMapper.markActive(account.id, remoteId)
 }
 
 // ✅ Correct：两段短事务（预占 PENDING -> 事务外调外部 API -> 短事务确认 ACTIVE 或补偿 FAILED）
-fun openSeat(entId: String, empId: String) {
-    val seat = txTemplate.execute { seatMapper.insertPendingWithQuotaLock(entId, empId) }
-    val remoteResult = runCatching { aliyunClient.createUser(seat) } // 事务外带超时调用
+fun provisionAccount(tenantId: String, userId: String) {
+    val account = txTemplate.execute { accountMapper.insertPendingWithQuotaLock(tenantId, userId) }
+    val remoteResult = runCatching { externalClient.createAccount(account) } // 事务外带超时调用
     txTemplate.execute {
         remoteResult.fold(
-            onSuccess = { seatMapper.markActive(seat.id, it.userId) },
-            onFailure = { seatMapper.markFailedAndReleaseQuota(seat.id, it.message) }
+            onSuccess = { accountMapper.markActive(account.id, it.remoteId) },
+            onFailure = { accountMapper.markFailedAndReleaseQuota(account.id, it.message) }
         )
     }
 }

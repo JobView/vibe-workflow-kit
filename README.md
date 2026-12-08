@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 两层可组合深度垂直架构（`v1.5.1`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 两层可组合深度垂直架构（`v1.5.2`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -31,8 +31,8 @@ vibe-workflow-kit/
 ## 本机一键全局安装（一次配置，全机所有项目与 AI 工具生效）
 
 ```bash
-git clone git@github.com:JobView/vibe-workflow-kit.git /Users/leng/work/jobview/vibe-workflow-kit
-cd /Users/leng/work/jobview/vibe-workflow-kit
+git clone git@github.com:JobView/vibe-workflow-kit.git ~/workspace/vibe-workflow-kit
+cd ~/workspace/vibe-workflow-kit
 ./install.sh
 ```
 

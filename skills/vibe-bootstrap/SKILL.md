@@ -30,7 +30,7 @@ vibe init . --auto --mode isolated
 1. 扫一遍项目现有 README、构建配置文件及既有规范文件（如有）。
 2. 补齐 `project-map.md` 的核心业务一句话、锁定技术栈真实版本号、认证透传方式与高风险公共区域（严控 **≤ 120 行**）。
 3. 补齐 `glossary.md` 中 3–8 个最容易混淆的核心领域术语。
-4. 为每个注册端更新 `domains/<alias>/domain.yaml` 中的真实 `verify_commands`（确保本地可直接运行），并将该项目专属红线精炼写入 `domains/<alias>/rules.md` 第 5 节（严控 **≤ 120 行**）。
+4. 为每个注册端更新 `domains/<alias>/domain.yaml` 中的真实 `verify_commands`（确保本地可直接运行），并将该项目专属红线精炼写入 `domains/<alias>/rules.md` 末尾「项目定制条款」一节（严控 **≤ 120 行**）。
 
 ### 第 4 步：体检收口
 运行 `vibe doctor`，确认 `0 error(s), 0 warning(s)` 后向用户汇报：

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BIN_TARGET_DIR="${HOME}/.local/bin"
 FORCE=0
 UNINSTALL=0
@@ -24,27 +24,43 @@ done
 
 chmod +x "${KIT_DIR}/bin/vibe"
 
-# Collect global skill directories present on this machine (deduplicated via realpath)
+# Check Node.js runtime >= 18 when installing
+if [ "$UNINSTALL" = "0" ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    echo "WARNING: Node.js (>= 18.1) not found in PATH; vibe CLI requires Node.js >= 18.1." >&2
+  else
+    NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+    if [ "${NODE_MAJOR:-0}" -lt 18 ]; then
+      echo "WARNING: Detected Node.js $(node -v); vibe CLI requires Node.js >= 18.1." >&2
+    fi
+  fi
+fi
+
+# Collect global skill directories present on this machine (deduplicated via pwd -P)
 declare -a SKILL_TARGETS=()
 add_skill_target() {
   local dir="$1"
   local create_if_missing="${2:-0}"
-  if [ "$create_if_missing" = "1" ]; then
+  if [ "$create_if_missing" = "1" ] && [ ! -e "$dir" ]; then
     mkdir -p "$dir"
   fi
   [ -d "$dir" ] || return 0
-  # Skip symlinked parent directories (e.g. ~/.claude/skills -> ~/.agents/skills)
-  [ -L "$dir" ] && return 0
   local real_dir
   real_dir="$(cd "$dir" && pwd -P)"
-  for existing in "${SKILL_TARGETS[@]:-}"; do
-    [ "$existing" = "$real_dir" ] && return 0
-  done
+  if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
+    for existing in "${SKILL_TARGETS[@]}"; do
+      [ "$existing" = "$real_dir" ] && return 0
+    done
+  fi
   SKILL_TARGETS+=("$real_dir")
 }
 
 # Primary universal skills directory (~/.agents/skills — used by Antigravity & symlinked by Claude Code)
-add_skill_target "${HOME}/.agents/skills" 1
+if [ "$UNINSTALL" = "1" ]; then
+  add_skill_target "${HOME}/.agents/skills" 0
+else
+  add_skill_target "${HOME}/.agents/skills" 1
+fi
 # Secondary tool-specific directories if installed separately
 add_skill_target "${HOME}/.codex/skills" 0
 add_skill_target "${HOME}/.claude/skills" 0
@@ -95,12 +111,14 @@ unlink_if_owned() {
 if [ "$UNINSTALL" = "1" ]; then
   echo "Uninstalling vibe-workflow-kit symlinks..."
   unlink_if_owned "${BIN_TARGET_DIR}/vibe"
-  for target_dir in "${SKILL_TARGETS[@]}"; do
-    for skill_dir in "${KIT_DIR}"/skills/*; do
-      [ -d "$skill_dir" ] || continue
-      unlink_if_owned "${target_dir}/$(basename "$skill_dir")"
+  if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
+    for target_dir in "${SKILL_TARGETS[@]}"; do
+      for skill_dir in "${KIT_DIR}"/skills/*; do
+        [ -d "$skill_dir" ] || continue
+        unlink_if_owned "${target_dir}/$(basename "$skill_dir")"
+      done
     done
-  done
+  fi
   echo "Done."
   exit 0
 fi
@@ -113,13 +131,15 @@ link_item "${KIT_DIR}/bin/vibe" "${BIN_TARGET_DIR}/vibe"
 
 echo ""
 echo "2. Global Agent Skills:"
-for target_dir in "${SKILL_TARGETS[@]}"; do
-  echo "  Target: ${target_dir}"
-  for skill_dir in "${KIT_DIR}"/skills/*; do
-    [ -d "$skill_dir" ] || continue
-    link_item "$skill_dir" "${target_dir}/$(basename "$skill_dir")"
+if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
+  for target_dir in "${SKILL_TARGETS[@]}"; do
+    echo "  Target: ${target_dir}"
+    for skill_dir in "${KIT_DIR}"/skills/*; do
+      [ -d "$skill_dir" ] || continue
+      link_item "$skill_dir" "${target_dir}/$(basename "$skill_dir")"
+    done
   done
-done
+fi
 
 echo ""
 case ":${PATH}:" in
@@ -127,7 +147,12 @@ case ":${PATH}:" in
     echo "Global CLI ready: $(command -v vibe || echo "${BIN_TARGET_DIR}/vibe")"
     ;;
   *)
-    echo "NOTE: Add ${BIN_TARGET_DIR} to your PATH in ~/.zshrc:"
+    SHELL_RC="~/.profile"
+    case "${SHELL:-}" in
+      */zsh) SHELL_RC="~/.zshrc" ;;
+      */bash) SHELL_RC="~/.bashrc" ;;
+    esac
+    echo "NOTE: Add ${BIN_TARGET_DIR} to your PATH in ${SHELL_RC}:"
     echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
     ;;
 esac

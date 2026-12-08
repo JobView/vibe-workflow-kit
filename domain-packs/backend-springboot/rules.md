@@ -3,7 +3,7 @@
 > **篇幅预算**：≤ 120 行。服务端公共准则见能力卡：`server/database`、`server/redis`、`server/api-security`、`server/observability`、`server/async-mq`；标准目录树与黄金样板见 `patterns.md`。
 
 ## 1. Spring 分层、事务与上下文陷阱
-- Controller 保持轻薄（统一继承基类提取受控上下文，禁直接操作 `ThreadLocalUtil`），仅做 `@Valid @RequestBody` 校验与响应包装；业务逻辑与事务下沉 Service 层。
+- Controller 保持轻薄（统一继承受控基类提取请求上下文，禁直接散落操作 `ThreadLocal`），仅做 `@Valid @RequestBody` 校验与响应包装；业务逻辑与事务下沉 Service 层。
 - **警惕 `@Transactional` 失效**：严禁同类内部 `this.method()` 自调用期望开启事务；事务必须配置 `rollbackFor = [Exception::class]`；**外部 HTTP/SDK 调用严禁放进 `@Transactional` 内**。
 - 凡使用 `ThreadLocal` 存放租户/用户信息，必须在 Filter/Interceptor `finally` 中强制 `clear()` 防线程池复用串租户。
 

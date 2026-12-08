@@ -10,7 +10,7 @@ val tabStacks = AppTab.entries.associateWith { tab -> rememberNavBackStack(tab.r
 // ✅ Correct：逐个显式无条件声明，且每个子栈配独立 decorator（SaveableStateHolder + ViewModelStore）
 val homeStack = rememberNavBackStack(AppRoute.Home)
 val taskStack = rememberNavBackStack(AppRoute.Tasks)
-val callStack = rememberNavBackStack(AppRoute.Calls)
+val messageStack = rememberNavBackStack(AppRoute.Messages)
 val mineStack = rememberNavBackStack(AppRoute.Mine)
 ```
 - **根栈 vs Tab 子栈硬边界**：所有二级详情页一律注册在**根 `NavDisplay` 返回栈**，严禁挂进任何 Tab 子栈（否则底栏会跟着二级页走）；所有 Nav3 Route 标注 `@Serializable`。
@@ -19,14 +19,14 @@ val mineStack = rememberNavBackStack(AppRoute.Mine)
 ```kotlin
 // ❌ Incorrect：Retrofit 2 遇到 @Body Map<String, Any?> 会因通配符触发 validateResolvableType 崩溃！
 @POST("/api/task")
-suspend fun createTask(@Body body: Map<String, Any?>): AppResResult<Map<String, Any?>>
+suspend fun createTask(@Body body: Map<String, Any?>): ApiResult<Map<String, Any?>>
 
 // ✅ Correct：强类型具名 Request / Response DTO + @Keep 防 Release 混淆删字段
 @Keep
 data class CreateTaskReq(val title: String, val contacts: List<TaskContactInput>)
 
 @POST("/api/task")
-suspend fun createTask(@Body req: CreateTaskReq): AppResResult<CreateTaskRespDto>
+suspend fun createTask(@Body req: CreateTaskReq): ApiResult<CreateTaskRespDto>
 ```
 - Repository 层严禁 `(res["count"] as? Number)?.toInt()` 裸强转，所有字段解析与空值容错收口在 DTO。
 

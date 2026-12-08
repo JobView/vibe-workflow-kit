@@ -11,14 +11,14 @@ SELECT * FROM biz_contact WHERE job_status <> 'SUCCEEDED';
 SELECT id, phone, job_status FROM biz_contact
 WHERE job_status IS NULL OR job_status <> 'SUCCEEDED';
 
--- ❌ Incorrect 2：子查询中只要出现一条 contact_id IS NULL，整个 NOT IN 恒为 FALSE（返回 0 行）！
-SELECT id FROM biz_contact WHERE id NOT IN (SELECT contact_id FROM biz_call_record);
+-- ❌ Incorrect 2：子查询中只要出现一条 customer_id IS NULL，整个 NOT IN 恒为 FALSE（返回 0 行）！
+SELECT id FROM biz_customer WHERE id NOT IN (SELECT customer_id FROM biz_order);
 
 -- ✅ Correct 2：子查询必带 IS NOT NULL，或改用更安全的 NOT EXISTS
-SELECT c.id FROM biz_contact c
+SELECT c.id FROM biz_customer c
 WHERE NOT EXISTS (
-  SELECT 1 FROM biz_call_record r
-  WHERE r.contact_id = c.id AND r.deleted_at IS NULL
+  SELECT 1 FROM biz_order o
+  WHERE o.customer_id = c.id AND o.deleted_at IS NULL
 );
 ```
 

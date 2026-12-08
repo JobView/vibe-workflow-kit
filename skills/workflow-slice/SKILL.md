@@ -5,6 +5,10 @@ description: 契约先行与垂直切片规划。在 proposal.md 获批后、编
 
 # Workflow Slice — 契约先行与垂直切片计划
 
+## 第 0 步：自动挂载工作区（孤岛防失明 & 流程优先级）
+- 规划前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，**自动读取**根路由（`AGENTS.md` / `AGENTS.pilot.md`）与 `project-map.md`，并由 AI 主动替用户执行 `vibe` 命令。
+- 已挂载 Vibe 控制面的项目内，统一以本套 `vibe` 工作流与 `workflow-*` 技能为准，不混用其他外部流程技能的私有目录或重型仪式。
+
 ## 何时使用
 - `proposal.md`（或场景规格）已获确认，准备进入技术设计与任务拆分（M / L 级变更）。
 

@@ -17,13 +17,13 @@
 
 ```js
 // ❌ Incorrect：KEYS * 在大库直接阻塞单线程数秒，拖垮全站所有请求
-const keys = await redis.keys('aicall:prod:ent_1:*');
+const keys = await redis.keys('myapp:prod:tenant_1:*');
 await redis.del(...keys);
 
 // ✅ Correct：使用 SCAN 游标分批迭代 + UNLINK 异步释放大 Key 内存
 let cursor = '0';
 do {
-  const [next, batch] = await redis.scan(cursor, 'MATCH', 'aicall:prod:ent_1:*', 'COUNT', 200);
+  const [next, batch] = await redis.scan(cursor, 'MATCH', 'myapp:prod:tenant_1:*', 'COUNT', 200);
   if (batch.length) await redis.unlink(...batch); // UNLINK 非阻塞释放
   cursor = next;
 } while (cursor !== '0');
