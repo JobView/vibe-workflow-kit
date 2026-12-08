@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -61,6 +61,9 @@ const BOOLEAN_FLAGS = new Set([
   'copy-skills',
   'link-skills',
   'no-skills',
+  'check',
+  'self-only',
+  'project-only',
   'help',
 ]);
 
@@ -153,6 +156,8 @@ const COMMAND_ALLOWED_FLAGS = {
   ]),
   'sync-packs': new Set(['workspace', 'router', 'force']),
   skills: new Set(['workspace', 'force', 'git-exclude', 'no-git-exclude']),
+  update: new Set(['workspace', 'check', 'self-only', 'project-only', 'force']),
+  upgrade: new Set(['workspace', 'check', 'self-only', 'project-only', 'force']),
   doctor: new Set(['workspace']),
   new: new Set(['workspace', 'type', 'size', 'domains', 'title', 'cap', 'spec']),
   status: new Set(['workspace']),
@@ -196,7 +201,7 @@ function ensureDir(dirPath) {
 
 function copyDirRecursive(src, dest, { force = false } = {}) {
   const destSt = lstatOrNull(dest);
-  if (destSt && destSt.isSymbolicLink()) {
+  if (destSt && (destSt.isSymbolicLink() || !destSt.isDirectory())) {
     if (!force) return;
     fs.unlinkSync(dest);
   }
@@ -207,7 +212,7 @@ function copyDirRecursive(src, dest, { force = false } = {}) {
     const destPath = path.join(dest, entry.name);
     const entrySt = lstatOrNull(destPath);
     if (entry.isDirectory()) {
-      if (entrySt && entrySt.isSymbolicLink()) {
+      if (entrySt && (entrySt.isSymbolicLink() || !entrySt.isDirectory())) {
         if (!force) continue;
         fs.unlinkSync(destPath);
       }
@@ -215,6 +220,8 @@ function copyDirRecursive(src, dest, { force = false } = {}) {
     } else if (force || !entrySt) {
       if (entrySt && entrySt.isSymbolicLink()) {
         fs.unlinkSync(destPath);
+      } else if (entrySt && entrySt.isDirectory()) {
+        fs.rmSync(destPath, { recursive: true, force: true });
       }
       fs.copyFileSync(srcPath, destPath);
       const mode = fs.statSync(srcPath).mode;
@@ -723,25 +730,32 @@ function getProjectSkillExcludeEntries() {
   return getProjectBackboneSkills().map((s) => `.agents/skills/${s.name}`);
 }
 
-function validateProjectSkillsTarget(projectRoot) {
+function isManagedSkillDir(dest) {
+  const mdPath = path.join(dest, 'SKILL.md');
+  if (!isRegularFile(mdPath)) return false;
+  const mdText = fs.readFileSync(mdPath, 'utf8');
+  return mdText.includes('openspec/config.yaml') || mdText.includes('.vibe/workspace/config.yaml');
+}
+
+function inspectProjectSkillsTargetError(projectRoot) {
   const agentsDir = path.join(projectRoot, '.agents');
   const agentsSt = lstatOrNull(agentsDir);
   if (agentsSt) {
     if (agentsSt.isSymbolicLink() && !fs.existsSync(agentsDir)) {
-      fail(`Project .agents path is a broken symlink: ${agentsDir}`);
+      return `Project .agents path is a broken symlink: ${agentsDir}`;
     }
     if (!fs.statSync(agentsDir).isDirectory()) {
-      fail(`Project .agents path exists and is not a directory: ${agentsDir}`);
+      return `Project .agents path exists and is not a directory: ${agentsDir}`;
     }
   }
   const skillsDir = path.join(agentsDir, 'skills');
   const dirSt = lstatOrNull(skillsDir);
   if (dirSt) {
     if (dirSt.isSymbolicLink() && !fs.existsSync(skillsDir)) {
-      fail(`Project skills path is a broken symlink: ${skillsDir}`);
+      return `Project skills path is a broken symlink: ${skillsDir}`;
     }
     if (!fs.statSync(skillsDir).isDirectory()) {
-      fail(`Project skills path exists and is not a directory: ${skillsDir}`);
+      return `Project skills path exists and is not a directory: ${skillsDir}`;
     }
   }
   const kitSkillsReal = fs.realpathSync(path.join(KIT_DIR, 'skills'));
@@ -751,9 +765,15 @@ function validateProjectSkillsTarget(projectRoot) {
     skillsReal.startsWith(kitSkillsReal + path.sep) ||
     kitSkillsReal.startsWith(skillsReal + path.sep)
   ) {
-    fail(`Refusing to modify skills path overlapping kit source directory: ${skillsDir} (${skillsReal})`);
+    return `Refusing to modify skills path overlapping kit source directory: ${skillsDir} (${skillsReal})`;
   }
-  return skillsDir;
+  return null;
+}
+
+function validateProjectSkillsTarget(projectRoot) {
+  const errMsg = inspectProjectSkillsTargetError(projectRoot);
+  if (errMsg) fail(errMsg);
+  return path.join(projectRoot, '.agents', 'skills');
 }
 
 function isSymlinkToKitSkill(dest, srcDir) {
@@ -779,7 +799,7 @@ function assertNotKitSkillSource(dest, srcDir) {
   }
 }
 
-function mountProjectSkills(projectRoot, skillMode, { force = false, quiet = false } = {}) {
+function mountProjectSkills(projectRoot, skillMode, { force = false, updateCopies = false, quiet = false } = {}) {
   const skillsDir = validateProjectSkillsTarget(projectRoot);
   ensureDir(skillsDir);
 
@@ -838,17 +858,26 @@ function mountProjectSkills(projectRoot, skillMode, { force = false, quiet = fal
       }
       if (st && st.isDirectory()) {
         assertNotKitSkillSource(dest, srcDir);
-        if (!force) {
-          const srcMd = path.join(srcDir, 'SKILL.md');
-          const dstMd = path.join(dest, 'SKILL.md');
-          const same = isRegularFile(srcMd) && isRegularFile(dstMd) && fs.readFileSync(srcMd, 'utf8') === fs.readFileSync(dstMd, 'utf8');
-          if (same) {
-            counts.ok++;
-            if (!quiet) console.log(`  ${c('dim', '[OK]')}      .agents/skills/${name} (up-to-date)`);
-          } else {
-            counts.skipped++;
-            if (!quiet) console.log(`  ${c('cyan', '[DIFF]')}    .agents/skills/${name} differs (pass --force to overwrite)`);
+        const srcMd = path.join(srcDir, 'SKILL.md');
+        const dstMd = path.join(dest, 'SKILL.md');
+        const same = isRegularFile(srcMd) && isRegularFile(dstMd) && fs.readFileSync(srcMd, 'utf8') === fs.readFileSync(dstMd, 'utf8');
+        if (same && !force) {
+          counts.ok++;
+          if (!quiet) console.log(`  ${c('dim', '[OK]')}      .agents/skills/${name} (up-to-date)`);
+          continue;
+        }
+        if (!force && updateCopies && !isManagedSkillDir(dest)) {
+          counts.skipped++;
+          if (!quiet) {
+            console.log(
+              `  ${c('yellow', '[SKIP]')}    .agents/skills/${name} does not look Vibe-managed or is invalid (pass --force to replace)`
+            );
           }
+          continue;
+        }
+        if (!force && !updateCopies) {
+          counts.skipped++;
+          if (!quiet) console.log(`  ${c('cyan', '[DIFF]')}    .agents/skills/${name} differs (pass --force to overwrite)`);
           continue;
         }
       }
@@ -890,11 +919,7 @@ function unmountProjectSkills(projectRoot, { force = false } = {}) {
       }
     } else if (st.isDirectory()) {
       assertNotKitSkillSource(dest, srcDir);
-      const mdPath = path.join(dest, 'SKILL.md');
-      const mdText = isRegularFile(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
-      const looksManaged =
-        mdText.includes('openspec/config.yaml') || mdText.includes('.vibe/workspace/config.yaml');
-      if (looksManaged || force) {
+      if (isManagedSkillDir(dest) || force) {
         fs.rmSync(dest, { recursive: true, force: true });
         removed++;
         console.log(`  ${c('green', '[REMOVED]')} .agents/skills/${name}`);
@@ -1581,8 +1606,10 @@ ${c('cyan', 'Usage:')}
   vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
   vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
   vibe sync-packs [--router] [--force]                 同步验收清单/范例/深度专题；加 --router 安全刷新根宪章(保留定制红线)
-  vibe skills <link|copy|unlink|status> [--force] [--git-exclude|--no-git-exclude]
+  vibe skills <copy|link|unlink|status> [--force] [--git-exclude|--no-git-exclude]
                                                        按项目挂载/切换/卸载 .agents/skills/workflow-* (仅当前项目生效，零全局污染)
+  vibe update [--check] [--self-only|--project-only] [--force]
+                                                       一键更新 vibe 套件至最新版，并自动同步当前项目的端包、根宪章与项目级 Skill
   vibe hook <install|uninstall|status> [--strict]      安装/卸载无痕本地 pre-commit 兜底钩子(防密钥泄漏 + 范围预警)
   vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
 
@@ -1594,8 +1621,8 @@ ${c('cyan', 'Init Options:')}
   --no-git-exclude                        不写入 .git/info/exclude
   --name <project-name>                   项目名称 (默认取目录名)
   --tools <all|none|claude,cursor,copilot> 生成 5 行多工具指针文件 (root 模式默认 all, isolated 默认 none)
-  --copy-skills                           将 9 个 workflow-* 实体拷贝到 <项目>/.agents/skills/ (root 模式默认)
-  --link-skills                           将 9 个 workflow-* 软链到 <项目>/.agents/skills/ (isolated 模式默认，零痕迹自动写 exclude)
+  --copy-skills                           将 9 个 workflow-* 实体拷贝到 <项目>/.agents/skills/ (全模式默认，兼容全部 IDE 扫描器)
+  --link-skills                           将 9 个 workflow-* 软链到 <项目>/.agents/skills/ (部分 IDE 工作区扫描器可能跳过外部软链)
   --no-skills                             跳过项目级 Skill 挂载
   --force                                 覆盖已存在的模板文件
 `);
@@ -1698,14 +1725,11 @@ function cmdInit(positional, flags) {
   if (skillFlagCount > 1) {
     fail('Options "--copy-skills", "--link-skills", and "--no-skills" are mutually exclusive.');
   }
-  let skillMode = mode === 'isolated' ? 'link' : 'copy';
+  let skillMode = 'copy';
   if (flags['no-skills'] === true) skillMode = 'none';
   else if (flags['copy-skills'] === true) skillMode = 'copy';
   else if (flags['link-skills'] === true) skillMode = 'link';
-  else if (
-    (flags['copy-skills'] === false && skillMode === 'copy') ||
-    (flags['link-skills'] === false && skillMode === 'link')
-  ) {
+  else if (flags['copy-skills'] === false) {
     skillMode = 'none';
   }
 
@@ -1881,7 +1905,7 @@ function cmdSkills(positional, flags) {
   const action = (positional[0] || 'status').toLowerCase();
   if (!['link', 'copy', 'unlink', 'status'].includes(action)) {
     fail(
-      `Unknown skills action "${action}". Usage: vibe skills <link|copy|unlink|status> [--force] [--git-exclude|--no-git-exclude]`
+      `Unknown skills action "${action}". Usage: vibe skills <copy|link|unlink|status> [--force] [--git-exclude|--no-git-exclude]`
     );
   }
   if (flags['git-exclude'] === true && flags['no-git-exclude'] === true) {
@@ -1960,6 +1984,400 @@ function cmdSkills(positional, flags) {
   }
 }
 
+function readKitPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'package.json'), 'utf8'));
+    return pkg.version || VERSION;
+  } catch {
+    return VERSION;
+  }
+}
+
+function inspectProjectDrift(ws) {
+  const packs = getAvailablePacks();
+  const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
+  const rootAgentsPath = path.resolve(ws.projectRoot, rootAgentsRel);
+  const existingRouterText = isRegularFile(rootAgentsPath) ? fs.readFileSync(rootAgentsPath, 'utf8') : '';
+  const currentVerMatch = existingRouterText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
+  const routerVer = currentVerMatch ? currentVerMatch[1] : null;
+  const routerOutdated = routerVer !== VERSION;
+  const routerMarkersInvalid =
+    existingRouterText.trim().length > 0 && !inspectCustomRedlineMarkers(existingRouterText).valid;
+
+  let packDiffCount = 0;
+  for (const dom of Object.values(ws.domains)) {
+    const packObj = packs[dom.pack];
+    if (!packObj) continue;
+    for (const fileName of ['verify-checklist.md', 'patterns.md']) {
+      const src = path.join(packObj.dir, fileName);
+      const dest = path.join(dom.domainDir, fileName);
+      if (isRegularFile(src) && (!isRegularFile(dest) || fs.readFileSync(src, 'utf8') !== fs.readFileSync(dest, 'utf8'))) {
+        packDiffCount++;
+      }
+    }
+    const refsSrc = path.join(packObj.dir, 'references');
+    const refsDest = path.join(dom.domainDir, 'references');
+    if (fs.existsSync(refsSrc) && fs.statSync(refsSrc).isDirectory()) {
+      for (const rf of fs.readdirSync(refsSrc).filter((f) => f.endsWith('.md'))) {
+        const s = path.join(refsSrc, rf);
+        const d = path.join(refsDest, rf);
+        if (isRegularFile(s) && (!isRegularFile(d) || fs.readFileSync(s, 'utf8') !== fs.readFileSync(d, 'utf8'))) {
+          packDiffCount++;
+        }
+      }
+    }
+  }
+
+  const backbone = getProjectBackboneSkills();
+  const skillsTargetError = inspectProjectSkillsTargetError(ws.projectRoot);
+  const skillsDir = path.join(ws.projectRoot, '.agents', 'skills');
+  let skillCopied = 0;
+  let skillLinked = 0;
+  let skillDiff = 0;
+  let skillConflicts = 0;
+  if (!skillsTargetError) {
+    for (const { name, srcDir } of backbone) {
+      const dest = path.join(skillsDir, name);
+      const st = lstatOrNull(dest);
+      if (!st) continue;
+      if (st.isSymbolicLink()) {
+        if (isSymlinkToKitSkill(dest, srcDir)) skillLinked++;
+        else skillConflicts++;
+      } else if (st.isDirectory()) {
+        if (isManagedSkillDir(dest)) {
+          skillCopied++;
+          const srcMd = path.join(srcDir, 'SKILL.md');
+          const dstMd = path.join(dest, 'SKILL.md');
+          if (isRegularFile(srcMd) && fs.readFileSync(srcMd, 'utf8') !== fs.readFileSync(dstMd, 'utf8')) {
+            skillDiff++;
+          }
+        } else {
+          skillConflicts++;
+        }
+      } else {
+        skillConflicts++;
+      }
+    }
+  }
+  const missingWhenMounted =
+    !skillsTargetError && (skillCopied > 0 || skillLinked > 0)
+      ? backbone.length - (skillCopied + skillLinked + skillConflicts)
+      : 0;
+
+  return {
+    rootAgentsRel,
+    routerVer,
+    routerOutdated,
+    routerMarkersInvalid,
+    packDiffCount,
+    skillsTargetError,
+    skillCopied,
+    skillLinked,
+    skillConflicts,
+    skillDiff: skillDiff + Math.max(0, missingWhenMounted),
+    skillTotal: backbone.length,
+  };
+}
+
+function cmdUpdate(flags) {
+  if (flags['self-only'] === true && flags['project-only'] === true) {
+    fail('Options "--self-only" and "--project-only" cannot be used together.');
+  }
+  const checkOnly = Boolean(flags.check);
+  const selfOnly = Boolean(flags['self-only']);
+  const projectOnly = Boolean(flags['project-only']);
+  const force = Boolean(flags.force);
+
+  const runKitGit = (args) =>
+    execFileSync('git', args, {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+
+  let kitBehind = 0;
+  let kitUpstreamVer = '';
+
+  // Stage 1: Self-update vibe-workflow-kit repository (unless --project-only)
+  if (!projectOnly) {
+    console.log(c('bold', `1. Checking vibe-workflow-kit (${KIT_DIR})`));
+    let isOwnGitRepo = false;
+    try {
+      const top = runKitGit(['rev-parse', '--show-toplevel']);
+      isOwnGitRepo = fs.realpathSync(top) === fs.realpathSync(KIT_DIR);
+    } catch {
+      isOwnGitRepo = false;
+    }
+
+    if (!isOwnGitRepo) {
+      console.log(`  ${c('dim', '[INFO]')} Installed from non-git directory (v${VERSION}); skipping git self-update.`);
+    } else {
+      let oldSha = '';
+      try {
+        oldSha = runKitGit(['rev-parse', '--short', 'HEAD']);
+      } catch {
+        fail(`Kit repository (${KIT_DIR}) has no commits (unborn HEAD); cannot run \`vibe update\`.`);
+      }
+      let curBranch = '';
+      try {
+        curBranch = runKitGit(['symbolic-ref', '--short', '-q', 'HEAD']);
+      } catch {
+        fail(`Kit repository (${KIT_DIR}) is in detached HEAD state. Check out a branch (e.g. main) before running \`vibe update\`.`);
+      }
+
+      const dirty = runKitGit(['status', '--porcelain']);
+      if (dirty) {
+        if (checkOnly) {
+          console.log(`  ${c('yellow', '[WARN]')} Kit repository has uncommitted local changes.`);
+        } else {
+          fail(
+            `Kit repository has uncommitted changes (${KIT_DIR}). Commit or stash them before running \`vibe update\`, or pass \`--project-only\`.`
+          );
+        }
+      }
+
+      let remoteName = '';
+      try {
+        remoteName = runKitGit(['config', '--get', `branch.${curBranch}.remote`]);
+      } catch {
+        try {
+          const remotes = runKitGit(['remote']).split(/\r?\n/).filter(Boolean);
+          remoteName = remotes.includes('origin') ? 'origin' : remotes[0] || '';
+        } catch {
+          remoteName = '';
+        }
+      }
+      if (!remoteName || remoteName === '.') {
+        fail(`No external Git remote configured for branch "${curBranch}" in kit repository (${KIT_DIR}); cannot fetch updates.`);
+      }
+
+      try {
+        runKitGit(['fetch', '--tags', '--prune', '--', remoteName]);
+      } catch (e) {
+        fail(`Failed to fetch updates from remote "${remoteName}": ${e.stderr ? e.stderr.toString().trim() : e.message}`);
+      }
+
+      // Resolve canonical full ref AFTER fetch (gracefully handles pruned upstream branches)
+      let upstreamFullRef = '';
+      let upstreamLabel = '';
+      try {
+        const candidateFull = runKitGit(['rev-parse', '--symbolic-full-name', '@{u}']);
+        runKitGit(['rev-parse', '--verify', '--end-of-options', `${candidateFull}^{commit}`]);
+        upstreamFullRef = candidateFull;
+        upstreamLabel = runKitGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+      } catch {
+        for (const branchCand of [curBranch, 'main', 'master']) {
+          const candFull = `refs/remotes/${remoteName}/${branchCand}`;
+          try {
+            runKitGit(['rev-parse', '--verify', '--end-of-options', `${candFull}^{commit}`]);
+            upstreamFullRef = candFull;
+            upstreamLabel = `${remoteName}/${branchCand}`;
+            break;
+          } catch {
+            // try next candidate
+          }
+        }
+      }
+      if (!upstreamFullRef) {
+        fail(`Could not resolve an existing upstream branch on remote "${remoteName}" for branch "${curBranch}" (upstream may have been deleted/pruned).`);
+      }
+
+      let ahead = 0;
+      let behind = 0;
+      try {
+        const countsRaw = runKitGit(['rev-list', '--left-right', '--count', `HEAD...${upstreamFullRef}`, '--']);
+        const [aheadStr, behindStr] = countsRaw.split(/\s+/);
+        ahead = Number(aheadStr || 0);
+        behind = Number(behindStr || 0);
+      } catch (e) {
+        fail(`Failed to compare HEAD against ${upstreamLabel}: ${e.stderr ? e.stderr.toString().trim() : e.message}`);
+      }
+      kitBehind = behind;
+
+      let upstreamVer = '';
+      try {
+        const upPkg = JSON.parse(runKitGit(['show', '--end-of-options', `${upstreamFullRef}:package.json`]));
+        upstreamVer = upPkg.version || '';
+      } catch {
+        upstreamVer = '';
+      }
+      kitUpstreamVer = upstreamVer;
+
+      if (checkOnly) {
+        if (ahead > 0 && behind > 0) {
+          console.log(
+            `  ${c('yellow', '[DIVERGED]')} vibe CLI: v${VERSION} (${oldSha}) has diverged from ${upstreamLabel} (${ahead} ahead, ${behind} behind — reconcile manually)`
+          );
+        } else if (behind > 0) {
+          console.log(
+            `  ${c('cyan', '[UPDATE AVAILABLE]')} vibe CLI: v${VERSION} (${oldSha}) -> ${upstreamVer ? `v${upstreamVer}` : upstreamLabel} (${behind} commit(s) behind ${upstreamLabel})`
+          );
+        } else if (ahead > 0) {
+          console.log(`  ${c('yellow', '[AHEAD]')} vibe CLI: v${VERSION} (${oldSha}) is ${ahead} local commit(s) ahead of ${upstreamLabel}`);
+        } else {
+          console.log(`  ${c('green', '[UP-TO-DATE]')} vibe CLI: v${VERSION} (${oldSha})`);
+        }
+      } else if (behind > 0) {
+        if (ahead > 0) {
+          fail(
+            `Kit repository (${KIT_DIR}) has diverged from ${upstreamLabel} (${ahead} ahead, ${behind} behind). Reconcile manually with git pull --rebase.`
+          );
+        }
+        try {
+          runKitGit(['merge', '--ff-only', '--end-of-options', upstreamFullRef]);
+        } catch (e) {
+          fail(`Fast-forward update failed in ${KIT_DIR}: ${e.stderr ? e.stderr.toString().trim() : e.message}`);
+        }
+        try {
+          fs.chmodSync(path.join(KIT_DIR, 'bin', 'vibe'), 0o755);
+        } catch {
+          // ignore chmod error on non-POSIX fs
+        }
+        const newSha = runKitGit(['rev-parse', '--short', 'HEAD']);
+        const newVer = readKitPackageVersion();
+        console.log(`  ${c('green', '[UPDATED]')} vibe CLI: v${VERSION} (${oldSha}) -> v${newVer} (${newSha})`);
+
+        if (!selfOnly) {
+          const hasWs = Boolean(flags.workspace) || Boolean(tryLocateWorkspace(flags));
+          if (hasWs) {
+            console.log('');
+            const forwardArgs = [path.join(KIT_DIR, 'bin', 'vibe'), 'update', '--project-only'];
+            if (flags.workspace) forwardArgs.push(`--workspace=${String(flags.workspace)}`);
+            if (force) forwardArgs.push('--force');
+            const res = spawnSync(process.execPath, forwardArgs, {
+              cwd: process.cwd(),
+              stdio: 'inherit',
+            });
+            process.exit(res.status ?? 1);
+          } else {
+            console.log(`\n${c('dim', 'Not inside a Vibe workspace — global CLI update complete.')}`);
+            return;
+          }
+        }
+        return;
+      } else {
+        console.log(
+          `  ${c('green', '[UP-TO-DATE]')} vibe CLI: v${VERSION} (${oldSha})${ahead > 0 ? ` (${ahead} local commit(s) ahead)` : ''}`
+        );
+      }
+    }
+    if (selfOnly) return;
+    console.log('');
+  }
+
+  // Stage 2: Sync current project (packs + root router + mounted project skills)
+  const ws = projectOnly || flags.workspace ? locateWorkspace(flags) : tryLocateWorkspace(flags);
+  if (!ws) {
+    console.log(c('dim', 'Not inside a Vibe workspace — global CLI update complete.'));
+    return;
+  }
+
+  const stageLabel = checkOnly
+    ? projectOnly
+      ? 'Checking Current Project'
+      : '2. Checking Current Project'
+    : projectOnly
+      ? 'Syncing Current Project'
+      : '2. Syncing Current Project';
+  const targetSuffix = checkOnly ? `against installed v${VERSION}` : `target: v${VERSION}`;
+  console.log(c('bold', `${stageLabel} — ${ws.config.project_name || path.basename(ws.projectRoot)} (${targetSuffix})`));
+
+  if (checkOnly) {
+    const drift = inspectProjectDrift(ws);
+    if (drift.routerMarkersInvalid) {
+      console.log(`  ${c('yellow', '[WARN]')}       ${drift.rootAgentsRel} has missing or malformed custom-redlines markers (will require --force)`);
+    } else if (drift.routerOutdated) {
+      console.log(`  ${c('cyan', '[DIFF]')}       ${drift.rootAgentsRel} (${drift.routerVer || 'legacy'} -> v${VERSION})`);
+    } else {
+      console.log(`  ${c('green', '[UP-TO-DATE]')} ${drift.rootAgentsRel} (v${VERSION})`);
+    }
+    if (drift.packDiffCount > 0) {
+      console.log(`  ${c('cyan', '[DIFF]')}       Domain packs: ${drift.packDiffCount} file(s) differ`);
+    } else {
+      console.log(`  ${c('green', '[UP-TO-DATE]')} Domain packs: all templates & references up-to-date`);
+    }
+    if (drift.skillsTargetError) {
+      console.log(`  ${c('red', '[ERR]')}        Project skills: ${drift.skillsTargetError}`);
+    } else if (drift.skillCopied === 0 && drift.skillLinked === 0 && drift.skillConflicts === 0) {
+      console.log(`  ${c('dim', '[INFO]')}       Project skills: not mounted in .agents/skills/`);
+    } else if (drift.skillConflicts > 0) {
+      console.log(
+        `  ${c('yellow', '[WARN]')}       Project skills (.agents/skills/): ${drift.skillConflicts} unmanaged/invalid entry(ies) (run \`vibe skills status\` or pass --force)`
+      );
+    } else if (drift.skillDiff > 0) {
+      console.log(`  ${c('cyan', '[DIFF]')}       Project skills (.agents/skills/): ${drift.skillDiff}/${drift.skillTotal} skill(s) differ or missing`);
+    } else {
+      console.log(
+        `  ${c('green', '[UP-TO-DATE]')} Project skills (.agents/skills/): ${drift.skillTotal}/${drift.skillTotal} (${drift.skillLinked > 0 ? 'linked' : 'copied'})`
+      );
+    }
+    if (kitBehind > 0) {
+      console.log(
+        `  ${c('dim', '[INFO]')}       After CLI upgrades to ${kitUpstreamVer ? `v${kitUpstreamVer}` : 'latest'}, project files will re-sync against the new version.`
+      );
+    }
+    if (kitBehind > 0 || drift.routerOutdated || drift.packDiffCount > 0 || drift.skillDiff > 0) {
+      console.log(`\nRun ${c('cyan', 'vibe update')} to apply updates (custom rules.md, domain.yaml, and custom-redlines are preserved).`);
+    }
+    return;
+  }
+
+  // Pre-validate .agents / .agents/skills BEFORE mutating any workspace files
+  validateProjectSkillsTarget(ws.projectRoot);
+
+  // Apply Stage 2: sync packs + router (pre-validates custom-redlines markers before any write)
+  console.log('');
+  cmdSyncPacks({ ...flags, router: true }, { overwritePackTemplates: true, fromUpdate: true });
+
+  // Refresh mounted project-scoped skills in .agents/skills/
+  const backbone = getProjectBackboneSkills();
+  const skillsDir = path.join(ws.projectRoot, '.agents', 'skills');
+  let copiedCount = 0;
+  let linkedCount = 0;
+  let conflictCount = 0;
+  for (const { name, srcDir } of backbone) {
+    const dest = path.join(skillsDir, name);
+    const st = lstatOrNull(dest);
+    if (!st) continue;
+    if (st.isSymbolicLink()) {
+      if (isSymlinkToKitSkill(dest, srcDir)) linkedCount++;
+      else conflictCount++;
+    } else if (st.isDirectory()) {
+      if (isManagedSkillDir(dest)) copiedCount++;
+      else conflictCount++;
+    } else {
+      conflictCount++;
+    }
+  }
+
+  console.log('');
+  if (copiedCount > 0 || (force && conflictCount > 0 && linkedCount === 0)) {
+    console.log(c('bold', 'Refreshing Project-Scoped Skills (.agents/skills/):\n'));
+    const res = mountProjectSkills(ws.projectRoot, 'copy', { force, updateCopies: true, quiet: false });
+    if (ws.config.workspace_mode === 'isolated') {
+      ensureGitExclude(ws.projectRoot, getProjectSkillExcludeEntries());
+    }
+    console.log(
+      `\n  Skills refreshed: ${res.copied} updated, ${res.ok} up-to-date, ${res.skipped} skipped.`
+    );
+  } else if (linkedCount === backbone.length) {
+    console.log(`  ${c('dim', '[UP-TO-DATE]')} Project skills (.agents/skills/): ${linkedCount}/${backbone.length} symlinked to kit`);
+  } else if (linkedCount > 0) {
+    console.log(c('bold', 'Refreshing Symlinked Project Skills (.agents/skills/):\n'));
+    mountProjectSkills(ws.projectRoot, 'link', { force, quiet: false });
+    if (ws.config.workspace_mode === 'isolated') {
+      ensureGitExclude(ws.projectRoot, getProjectSkillExcludeEntries());
+    }
+  } else if (conflictCount > 0) {
+    console.log(
+      `  ${c('yellow', '[SKIP]')} Found ${conflictCount} unmanaged/invalid entry(ies) under .agents/skills/workflow-* (pass \`vibe update --force\` or run \`vibe skills status\`)`
+    );
+  } else {
+    console.log(`  ${c('dim', '[SKIP]')} Project skills not mounted in .agents/skills/ (run \`vibe skills copy\` to mount)`);
+  }
+}
+
 function inspectCustomRedlineMarkers(existingText) {
   if (!existingText) return { valid: false, content: '' };
   const starts = [...existingText.matchAll(/<!--\s*vibe:custom-redlines:start\s*-->/g)];
@@ -1970,10 +2388,11 @@ function inspectCustomRedlineMarkers(existingText) {
   return { valid: true, content: existingText.slice(startEnd, ends[0].index).trim() };
 }
 
-function cmdSyncPacks(flags) {
+function cmdSyncPacks(flags, { overwritePackTemplates = false, fromUpdate = false } = {}) {
   const ws = locateWorkspace(flags);
   const packs = getAvailablePacks();
   const force = Boolean(flags.force);
+  const overwriteTemplates = force || overwritePackTemplates;
 
   // Pre-validate --router markers BEFORE mutating any workspace files
   const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
@@ -1985,8 +2404,9 @@ function cmdSyncPacks(flags) {
   const markerInfo = inspectCustomRedlineMarkers(existingRouterText);
 
   if (flags.router && existingRouterText.trim().length > 0 && !markerInfo.valid && !force) {
+    const retryCmd = fromUpdate ? '`vibe update --force`' : '`vibe sync-packs --router --force`';
     fail(
-      `Refusing to overwrite ${rootAgentsRel} (missing or malformed custom-redlines markers). Review it first or re-run with \`vibe sync-packs --router --force\` (a .bak backup will be saved).`
+      `Refusing to overwrite ${rootAgentsRel} (missing or malformed custom-redlines markers). Review it first or re-run with ${retryCmd} (a .bak backup will be saved).`
     );
   }
 
@@ -2005,9 +2425,14 @@ function cmdSyncPacks(flags) {
       const src = path.join(packObj.dir, fileName);
       const dest = path.join(dom.domainDir, fileName);
       if (!fs.existsSync(src)) continue;
-      if (force || !fs.existsSync(dest)) {
-        fs.copyFileSync(src, dest);
-        console.log(`  ${c('green', '[UPDATED]')} ${dom.alias}: ${fileName} (${dom.pack})`);
+      if (overwriteTemplates || !fs.existsSync(dest)) {
+        const same = fs.existsSync(dest) && fs.readFileSync(src, 'utf8') === fs.readFileSync(dest, 'utf8');
+        if (same && !force) {
+          console.log(`  ${c('dim', '[UP-TO-DATE]')} ${dom.alias}: ${fileName}`);
+        } else {
+          fs.copyFileSync(src, dest);
+          console.log(`  ${c('green', '[UPDATED]')} ${dom.alias}: ${fileName} (${dom.pack})`);
+        }
       } else {
         const same = fs.readFileSync(src, 'utf8') === fs.readFileSync(dest, 'utf8');
         console.log(
@@ -2031,7 +2456,7 @@ function cmdSyncPacks(flags) {
         } else {
           const same = fs.readFileSync(s, 'utf8') === fs.readFileSync(d, 'utf8');
           if (!same) {
-            if (force) {
+            if (overwriteTemplates) {
               fs.copyFileSync(s, d);
               updatedCount++;
             } else {
@@ -2144,10 +2569,9 @@ function cmdDoctor(flags) {
   if (mountedSkillCount === backboneSkills.length) {
     ok(`Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} (.agents/skills/)`);
   } else {
-    const recAction = ws.config.workspace_mode === 'isolated' ? 'link' : 'copy';
     const forceHint = hasInvalidSkill ? ' --force' : '';
     warn(
-      `Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} in .agents/skills/ — run \`vibe skills ${recAction}${forceHint}\` to mount for this project`
+      `Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} in .agents/skills/ — run \`vibe skills copy${forceHint}\` to mount for this project`
     );
   }
 
@@ -3488,6 +3912,10 @@ switch (cmd) {
     break;
   case 'skills':
     cmdSkills(positional, flags);
+    break;
+  case 'update':
+  case 'upgrade':
+    cmdUpdate(flags);
     break;
   case 'doctor':
     cmdDoctor(flags);

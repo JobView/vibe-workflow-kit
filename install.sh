@@ -16,7 +16,7 @@ for arg in "$@"; do
       echo "Usage: ./install.sh [--global-skills] [--force] [--uninstall]"
       echo "  Default: links ONLY bin/vibe -> ~/.local/bin/vibe (zero global skill pollution across unrelated projects)"
       echo "           and cleans up legacy vibe-workflow-kit global skill symlinks if present."
-      echo "  Project skills are mounted per-project via \`vibe init\` or \`vibe skills link|copy\` into <project>/.agents/skills/."
+      echo "  Project skills are mounted per-project via \`vibe init\` or \`vibe skills copy|link\` into <project>/.agents/skills/."
       echo "  --global-skills  Opt-in to also symlink skills/* into global agent skill directories."
       echo "  --force          Replace existing conflicting links/files."
       echo "  --uninstall      Remove ~/.local/bin/vibe and any owned global skill symlinks."
@@ -184,7 +184,7 @@ else
       done
     done
   fi
-  echo "  Mount skills only inside specific projects via: vibe init --auto  (or: vibe skills link|copy)"
+  echo "  Mount skills only inside specific projects via: vibe init --auto  (or: vibe skills copy|link)"
 fi
 
 echo ""

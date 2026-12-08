@@ -21,10 +21,10 @@ description: 为任意新老项目一键接入 Vibe Coding 工程化工作流。
 # 个人项目入仓模式（自动嗅探各端技术栈，并把 9 个 workflow-* 拷贝到 .agents/skills/）
 vibe init . --auto --mode root
 
-# 公司存量项目无痕隔离模式（自动软链 9 个 workflow-* 到 .agents/skills/ 并写入 .git/info/exclude）
+# 公司存量项目无痕隔离模式（自动将 9 个 workflow-* 实体拷贝到 .agents/skills/ 并写入 .git/info/exclude，零 Git 痕迹且全 IDE 可识别）
 vibe init . --auto --mode isolated
 ```
-- 后续可用 `vibe skills link|copy|unlink|status` 随时切换该项目的 Skill 挂载方式（仅对本项目生效，不污染其他无关窗口）。
+- 后续可用 `vibe update` 一键升级套件并同步当前项目，或用 `vibe skills copy|link|unlink|status` 随时切换挂载方式（仅对本项目生效，不污染其他无关窗口）。
 - 如果自动嗅探漏掉或命名不符合习惯（如项目有特殊目录结构），改用显式 `--domains <alias:pack:path>,... --force` 修正。
 
 ### 第 3 步：存量测绘与规则瘦身（只做高价值提炼，严禁照抄流水账）

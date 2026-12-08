@@ -1130,7 +1130,7 @@ test('round-4 adversarial regressions: DB URI templates, Redis AUTH, sibling/sub
   }
 });
 
-test('project-scoped skills: isolated symlink + zero git trace (no global ignore), root copy, vibe skills link|copy|unlink|status & P0/P1 safety guards', () => {
+test('project-scoped skills: isolated copy default + zero git trace (no global ignore), link/copy switch, unlink & P0/P1 safety guards', () => {
   const dir = makeTempGitRepo('vibe-skills-');
   const overlapDir = makeTempGitRepo('vibe-skills-overlap-');
   const falseFlagDir = makeTempGitRepo('vibe-skills-false-');
@@ -1150,9 +1150,9 @@ test('project-scoped skills: isolated symlink + zero git trace (no global ignore
     assert.equal(fs.existsSync(path.join(overlapDir, '.vibe')), false, 'must fail before creating .vibe/');
     assert.equal(fs.existsSync(path.join(KIT_DIR, 'skills', 'workflow-grill', 'SKILL.md')), true);
 
-    // P1-1: --copy-skills=false (root) and --link-skills=false (isolated) skip mounting
+    // P1-1: --copy-skills=false skips default mounting in isolated mode too
     assert.equal(
-      runVibe(['init', '.', '--mode', 'isolated', '--link-skills=false', '--domains', 'backend:backend-node:server'], falseFlagDir).status,
+      runVibe(['init', '.', '--mode', 'isolated', '--copy-skills=false', '--domains', 'backend:backend-node:server'], falseFlagDir).status,
       0
     );
     assert.throws(() => fs.lstatSync(path.join(falseFlagDir, '.agents', 'skills', 'workflow-grill')));
@@ -1164,21 +1164,21 @@ test('project-scoped skills: isolated symlink + zero git trace (no global ignore
     assert.equal(runGit(['add', '-A'], dir, cleanGitEnv).status, 0);
     assert.equal(runGit(['commit', '-qm', 'add custom project skill'], dir, cleanGitEnv).status, 0);
 
-    // Isolated init defaults to symlink mounting in .agents/skills/workflow-* + .git/info/exclude zero git trace
+    // Isolated init defaults to real directory copy in .agents/skills/workflow-* (universally recognized by all IDE scanners) + .git/info/exclude zero git trace
     const isoInit = runVibe(
       ['init', '.', '--mode', 'isolated', '--domains', 'backend:backend-node:server'],
       dir
     );
     assert.equal(isoInit.status, 0, isoInit.stderr);
-    assert.match(isoInit.stdout, /link -> \.agents\/skills\/ \(9 workflow-\* skills\)/);
+    assert.match(isoInit.stdout, /copy -> \.agents\/skills\/ \(9 workflow-\* skills\)/);
     const grillPath = path.join(dir, '.agents', 'skills', 'workflow-grill');
-    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), true, 'isolated init must symlink workflow-* into .agents/skills/');
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), false, 'isolated init must copy real directories by default');
     assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'workflow-subagent', 'SKILL.md')), true);
     assert.throws(() => fs.lstatSync(path.join(dir, '.agents', 'skills', 'vibe-bootstrap')));
 
     // ZERO git trace EVEN WITH GIT_CONFIG_GLOBAL=/dev/null
     const statusIso = runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim();
-    assert.equal(statusIso, '', `isolated init with symlinked skills must leave ZERO git trace without global gitignore, got: ${statusIso}`);
+    assert.equal(statusIso, '', `isolated init with copied skills must leave ZERO git trace without global gitignore, got: ${statusIso}`);
 
     // P2-4: Exact managed skill names in .git/info/exclude do NOT hide user's own workflow-deploy skill
     const customWfDir = path.join(dir, '.agents', 'skills', 'workflow-deploy');
@@ -1188,23 +1188,23 @@ test('project-scoped skills: isolated symlink + zero git trace (no global ignore
     assert.match(customStatus, /\.agents\/skills\/workflow-deploy/, 'custom workflow-* project skill must NOT be hidden by exclude');
     fs.rmSync(customWfDir, { recursive: true, force: true });
 
-    // vibe doctor reports 9/9 project skills mounted
+    // vibe doctor reports 9/9 project skills mounted & vibe skills status reports COPIED
     const doc9 = runVibe(['doctor'], dir);
     assert.equal(doc9.status, 0, doc9.stderr);
     assert.match(doc9.stdout, /Project skills mounted: 9\/9/);
+    const stCopy = runVibe(['skills', 'status'], dir);
+    assert.equal(stCopy.status, 0);
+    assert.match(stCopy.stdout, /\[COPIED\]\s+workflow-subagent/);
+    assert.match(stCopy.stdout, /Mounted: 9\/9/);
 
-    // vibe skills status reports LINKED
-    const stLink = runVibe(['skills', 'status'], dir);
-    assert.equal(stLink.status, 0);
-    assert.match(stLink.stdout, /\[LINKED\]\s+workflow-subagent/);
-    assert.match(stLink.stdout, /Mounted: 9\/9/);
-
-    // Switch link -> copy seamlessly (replaces kit symlinks with real copies, keeps zero git trace in isolated mode)
-    const toCopy = runVibe(['skills', 'copy'], dir);
-    assert.equal(toCopy.status, 0, toCopy.stderr);
-    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), false, 'vibe skills copy must replace symlink with real directory');
-    assert.equal(fs.existsSync(path.join(grillPath, 'SKILL.md')), true);
-    assert.equal(runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim(), '', 'copied workflow-* must also stay zero git trace in isolated mode');
+    // Switch copy -> link requires --force (protects local edits), then link -> copy seamlessly replaces kit symlinks
+    assert.match(runVibe(['skills', 'link'], dir).stdout, /\[SKIP\]/);
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), false);
+    assert.equal(runVibe(['skills', 'link', '--force'], dir).status, 0);
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), true);
+    assert.equal(runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim(), '', 'symlinked workflow-* must also stay zero git trace');
+    assert.equal(runVibe(['skills', 'copy'], dir).status, 0);
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), false);
 
     // P1-2: unlink removes copied Vibe directories without --force while keeping team-custom-skill
     const unlCopied = runVibe(['skills', 'unlink'], dir);
@@ -1231,14 +1231,12 @@ test('project-scoped skills: isolated symlink + zero git trace (no global ignore
     assert.throws(() => fs.lstatSync(auditPath));
     assert.throws(() => fs.lstatSync(slicePath));
 
-    // Re-link and verify doctor returns to 9/9
-    assert.equal(runVibe(['skills', 'link'], dir).status, 0);
+    // Re-copy and verify doctor returns to 9/9
+    assert.equal(runVibe(['skills', 'copy'], dir).status, 0);
     assert.match(runVibe(['doctor'], dir).stdout, /Project skills mounted: 9\/9/);
 
-    // Verify diff-check exempts managed .agents/skills/workflow-grill/SKILL.md from scope but STILL catches secret leaks inside it!
+    // Verify diff-check does NOT exempt custom project skill edits
     assert.equal(runVibe(['new', 'skill-guard', '--type', 'spike', '--domains', 'backend'], dir).status, 0);
-    assert.equal(runVibe(['skills', 'copy', '--no-git-exclude'], dir).status, 0);
-    // Temporarily test root-like tracked diff-check on workflow-grill vs custom skill
     fs.writeFileSync(path.join(customSkillDir, 'SKILL.md'), '# edited custom\n');
     const dcCustom = runVibe(['diff-check', 'skill-guard'], dir);
     assert.notEqual(dcCustom.status, 0, 'custom project skill edits must NOT be exempted by isManagedControlFile');
@@ -1247,5 +1245,201 @@ test('project-scoped skills: isolated symlink + zero git trace (no global ignore
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(overlapDir, { recursive: true, force: true });
     fs.rmSync(falseFlagDir, { recursive: true, force: true });
+  }
+});
+
+test('vibe update (and upgrade alias): --check, dirty kit guard, ff-only self-update + re-exec project sync, and non-git --project-only', () => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-update-'));
+  const bareRemote = path.join(sandbox, 'remote.git');
+  const seedKit = path.join(sandbox, 'seed-kit');
+  const localKit = path.join(sandbox, 'local-kit');
+  const authorKit = path.join(sandbox, 'author-kit');
+  const exportedKit = path.join(sandbox, 'exported-kit');
+  const projDir = makeTempGitRepo('vibe-update-proj-');
+  const cleanGitEnv = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const runLocalVibe = (kitRoot, args, cwd) =>
+    spawnSync(process.execPath, [path.join(kitRoot, 'bin', 'vibe'), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, NO_COLOR: '1' },
+    });
+
+  try {
+    // 1. Create a local bare remote seeded from vibe export (zero network required)
+    assert.equal(runGit(['init', '--bare', '-q', bareRemote], sandbox).status, 0);
+    assert.equal(runVibe(['export', seedKit], KIT_DIR).status, 0);
+    assert.equal(runGit(['init', '-q', '-b', 'main'], seedKit).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.com'], seedKit).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test'], seedKit).status, 0);
+    assert.equal(runGit(['add', '-A'], seedKit).status, 0);
+    assert.equal(runGit(['add', '-f', 'package.json'], seedKit).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'initial kit'], seedKit).status, 0);
+    assert.equal(runGit(['remote', 'add', 'origin', bareRemote], seedKit).status, 0);
+    assert.equal(runGit(['push', '-q', '-u', 'origin', 'main'], seedKit).status, 0);
+
+    // Clone localKit (user's installed kit) and authorKit (upstream author)
+    assert.equal(runGit(['clone', '-q', bareRemote, localKit], sandbox).status, 0);
+    assert.equal(runGit(['clone', '-q', bareRemote, authorKit], sandbox).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'author@example.com'], authorKit).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Author'], authorKit).status, 0);
+
+    // Mutual exclusion check
+    assert.notEqual(runLocalVibe(localKit, ['update', '--self-only', '--project-only'], projDir).status, 0);
+
+    // 2. Initialize isolated project from localKit and add custom redlines + custom rules.md note
+    assert.equal(
+      runLocalVibe(localKit, ['init', '.', '--mode', 'isolated', '--domains', 'backend:backend-node:server'], projDir).status,
+      0
+    );
+    const pilotRouter = path.join(projDir, '.vibe', 'workspace', 'AGENTS.pilot.md');
+    fs.writeFileSync(
+      pilotRouter,
+      fs
+        .readFileSync(pilotRouter, 'utf8')
+        .replace(
+          '<!-- vibe:custom-redlines:start -->\n<!-- vibe:custom-redlines:end -->',
+          '<!-- vibe:custom-redlines:start -->\n7. **定制红线**：升级绝不能抹掉我。\n<!-- vibe:custom-redlines:end -->'
+        ),
+      'utf8'
+    );
+    const backendRules = path.join(projDir, '.vibe', 'workspace', 'domains', 'backend', 'rules.md');
+    fs.appendFileSync(backendRules, '\n- CUSTOM_PROJECT_RULE_SURVIVES\n');
+
+    // 3. Push a simulated upstream v9.9.9 release to bareRemote (including a brand-new skill!)
+    const authorPkgPath = path.join(authorKit, 'package.json');
+    fs.writeFileSync(
+      authorPkgPath,
+      fs.readFileSync(authorPkgPath, 'utf8').replace(/"version":\s*"[^"]+"/, '"version": "9.9.9"'),
+      'utf8'
+    );
+    const authorBinPath = path.join(authorKit, 'bin', 'vibe');
+    fs.writeFileSync(
+      authorBinPath,
+      fs.readFileSync(authorBinPath, 'utf8').replace(/const VERSION = '[^']+';/, "const VERSION = '9.9.9';"),
+      'utf8'
+    );
+    fs.appendFileSync(path.join(authorKit, 'domain-packs', 'backend-node', 'patterns.md'), '\n<!-- V999_PATTERN_MARKER -->\n');
+    fs.appendFileSync(path.join(authorKit, 'skills', 'workflow-grill', 'SKILL.md'), '\n<!-- V999_SKILL_MARKER -->\n');
+    const newSkillDir = path.join(authorKit, 'skills', 'workflow-release');
+    fs.mkdirSync(newSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(newSkillDir, 'SKILL.md'),
+      '---\nname: workflow-release\ndescription: New upstream skill\n---\nCheck openspec/config.yaml\n'
+    );
+    assert.equal(runGit(['add', '-A'], authorKit).status, 0);
+    assert.equal(runGit(['add', '-f', 'package.json'], authorKit).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'release v9.9.9'], authorKit).status, 0);
+    assert.equal(runGit(['push', '-q', 'origin', 'main'], authorKit).status, 0);
+
+    // 4. --check detects update (v9.9.9) + includes Run vibe update CTA without modifying localKit or project!
+    const chk = runLocalVibe(localKit, ['update', '--check'], projDir);
+    assert.equal(chk.status, 0, chk.stdout + chk.stderr);
+    assert.match(chk.stdout, /UPDATE AVAILABLE[\s\S]*v9\.9\.9/);
+    assert.match(chk.stdout, /Run vibe update to apply updates/);
+    assert.equal(runLocalVibe(localKit, ['--version'], projDir).stdout.trim(), `vibe v${PKG.version}`);
+
+    // 4b. Detached HEAD refused cleanly
+    const headSha = runGit(['rev-parse', 'HEAD'], localKit).stdout.trim();
+    assert.equal(runGit(['checkout', '-q', '--detach', headSha], localKit).status, 0);
+    const detachRes = runLocalVibe(localKit, ['update'], projDir);
+    assert.notEqual(detachRes.status, 0);
+    assert.match(detachRes.stderr, /detached HEAD/);
+    assert.equal(runGit(['checkout', '-q', 'main'], localKit).status, 0);
+
+    // 4c. Diverged branch shows [DIVERGED] in --check and refuses update cleanly
+    assert.equal(runGit(['config', 'user.email', 'local@example.com'], localKit).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Local'], localKit).status, 0);
+    fs.appendFileSync(path.join(localKit, 'README.md'), '\nlocal diverged commit\n');
+    assert.equal(runGit(['add', 'README.md'], localKit).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'local diverge'], localKit).status, 0);
+    const divChk = runLocalVibe(localKit, ['update', '--check'], projDir);
+    assert.equal(divChk.status, 0, divChk.stderr);
+    assert.match(divChk.stdout, /\[DIVERGED\]/);
+    const divUpd = runLocalVibe(localKit, ['update'], projDir);
+    assert.notEqual(divUpd.status, 0);
+    assert.match(divUpd.stderr, /diverged/);
+    assert.equal(runGit(['reset', '--hard', 'HEAD~1'], localKit).status, 0);
+
+    // 4d. Pruned upstream branch does NOT crash with uncaught exception
+    assert.equal(runGit(['checkout', '-q', '-b', 'temp-pruned'], authorKit).status, 0);
+    assert.equal(runGit(['push', '-q', '-u', 'origin', 'temp-pruned'], authorKit).status, 0);
+    assert.equal(runGit(['fetch', '-q', 'origin'], localKit).status, 0);
+    assert.equal(runGit(['checkout', '-q', '-b', 'temp-pruned', 'origin/temp-pruned'], localKit).status, 0);
+    assert.equal(runGit(['push', '-q', 'origin', '--delete', 'temp-pruned'], authorKit).status, 0);
+    const prunedChk = runLocalVibe(localKit, ['update', '--check', '--self-only'], projDir);
+    assert.equal(prunedChk.status, 0, `pruned upstream should fall back cleanly to origin/main:\n${prunedChk.stderr}`);
+    assert.equal(runGit(['checkout', '-q', 'main'], localKit).status, 0);
+    assert.equal(runGit(['branch', '-D', 'temp-pruned'], localKit).status, 0);
+
+    // 5. Dirty localKit refuses update safely (never discards local kit edits)
+    fs.appendFileSync(path.join(localKit, 'README.md'), '\nlocal dirty edit\n');
+    const dirtyUpd = runLocalVibe(localKit, ['update'], projDir);
+    assert.notEqual(dirtyUpd.status, 0);
+    assert.match(dirtyUpd.stderr, /uncommitted changes/);
+    assert.equal(runGit(['checkout', '--', 'README.md'], localKit).status, 0);
+
+    // 6. Full `vibe upgrade` pulls v9.9.9, re-execs the NEW v9.9.9 CLI, and syncs project packs + router + copied skills (including new workflow-release)!
+    const upd = runLocalVibe(localKit, ['upgrade'], projDir);
+    assert.equal(upd.status, 0, upd.stdout + upd.stderr);
+    assert.match(upd.stdout, /\[UPDATED\] vibe CLI:.*-> v9\.9\.9/);
+    assert.match(upd.stdout, /AGENTS\.pilot\.md.*-> v9\.9\.9, custom redlines preserved/);
+    assert.equal(runLocalVibe(localKit, ['--version'], projDir).stdout.trim(), 'vibe v9.9.9');
+    assert.match(fs.readFileSync(pilotRouter, 'utf8'), /升级绝不能抹掉我/);
+    assert.match(fs.readFileSync(backendRules, 'utf8'), /CUSTOM_PROJECT_RULE_SURVIVES/);
+    assert.match(
+      fs.readFileSync(path.join(projDir, '.vibe', 'workspace', 'domains', 'backend', 'patterns.md'), 'utf8'),
+      /V999_PATTERN_MARKER/
+    );
+    assert.match(
+      fs.readFileSync(path.join(projDir, '.agents', 'skills', 'workflow-grill', 'SKILL.md'), 'utf8'),
+      /V999_SKILL_MARKER/
+    );
+    assert.equal(fs.existsSync(path.join(projDir, '.agents', 'skills', 'workflow-release', 'SKILL.md')), true);
+    // Zero git trace preserved in isolated project after update (even with brand-new upstream skill)!
+    assert.equal(runGit(['status', '--porcelain'], projDir, cleanGitEnv).stdout.trim(), '');
+
+    // 6b. Non-Vibe directory at .agents/skills/workflow-grill is NOT overwritten without --force, and SKILL.md-as-directory recovers cleanly on --force
+    const grillSkillDir = path.join(projDir, '.agents', 'skills', 'workflow-grill');
+    fs.rmSync(grillSkillDir, { recursive: true, force: true });
+    fs.mkdirSync(grillSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(grillSkillDir, 'SKILL.md'), '# My custom non-vibe skill\n');
+    const keepCustomUpd = runLocalVibe(localKit, ['update', '--project-only'], projDir);
+    assert.equal(keepCustomUpd.status, 0, keepCustomUpd.stderr);
+    assert.match(keepCustomUpd.stdout, /\[SKIP\][\s\S]*workflow-grill/);
+    assert.equal(fs.readFileSync(path.join(grillSkillDir, 'SKILL.md'), 'utf8'), '# My custom non-vibe skill\n');
+    // EISDIR recovery: replace SKILL.md with a directory, verify update --project-only --force succeeds without crashing
+    fs.unlinkSync(path.join(grillSkillDir, 'SKILL.md'));
+    fs.mkdirSync(path.join(grillSkillDir, 'SKILL.md'), { recursive: true });
+    const recoverUpd = runLocalVibe(localKit, ['update', '--project-only', '--force'], projDir);
+    assert.equal(recoverUpd.status, 0, recoverUpd.stderr);
+    assert.match(fs.readFileSync(path.join(grillSkillDir, 'SKILL.md'), 'utf8'), /V999_SKILL_MARKER/);
+
+    // 6c. Malformed custom-redlines refuses update with `vibe update --force` hint BEFORE mutating packs/skills
+    const savedPilot = fs.readFileSync(pilotRouter, 'utf8');
+    fs.writeFileSync(pilotRouter, '# hand-edited router without markers\n');
+    const badMarkChk = runLocalVibe(localKit, ['update', '--check', '--project-only'], projDir);
+    assert.match(badMarkChk.stdout, /missing or malformed custom-redlines markers/);
+    const badMarkUpd = runLocalVibe(localKit, ['update', '--project-only'], projDir);
+    assert.notEqual(badMarkUpd.status, 0);
+    assert.match(badMarkUpd.stderr, /vibe update --force/);
+    fs.writeFileSync(pilotRouter, savedPilot, 'utf8');
+
+    // 6d. Overlap guard in Stage 2: .agents/skills -> localKit/skills reports [ERR] on --check & fails BEFORE mutating packs
+    fs.rmSync(path.join(projDir, '.agents', 'skills'), { recursive: true, force: true });
+    fs.symlinkSync(path.join(localKit, 'skills'), path.join(projDir, '.agents', 'skills'));
+    const ovChk = runLocalVibe(localKit, ['update', '--check', '--project-only'], projDir);
+    assert.match(ovChk.stdout, /\[ERR\][\s\S]*overlapping kit source/);
+    const ovUpd = runLocalVibe(localKit, ['update', '--project-only'], projDir);
+    assert.notEqual(ovUpd.status, 0);
+    assert.match(ovUpd.stderr, /overlapping kit source/);
+
+    // 7. Non-git exported kit skips Stage 1 gracefully and runs Stage 2 cleanly
+    assert.equal(runVibe(['export', exportedKit], KIT_DIR).status, 0);
+    const nonGitUpd = runLocalVibe(exportedKit, ['update', '--check'], projDir);
+    assert.equal(nonGitUpd.status, 0, nonGitUpd.stdout + nonGitUpd.stderr);
+    assert.match(nonGitUpd.stdout, /non-git directory/);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
   }
 });

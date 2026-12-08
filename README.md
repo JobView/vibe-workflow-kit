@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 项目级 Skill 挂载 + 两层可组合深度垂直架构（`v1.7.0`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 项目级 Skill 挂载 + 一键升级 + 两层可组合深度垂直架构（`v1.8.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -48,11 +48,14 @@ cd ~/workspace/vibe-workflow-kit
 # 个人/团队入仓项目：自动探测各端技术栈，并把 9 个 workflow-* 实体拷贝进 <项目>/.agents/skills/（队友克隆即用）
 vibe init . --auto --mode root
 
-# 公司存量项目（零 Git 痕迹）：自动探测，软链 9 个 workflow-* 到 <项目>/.agents/skills/，并写入 .git/info/exclude
+# 公司存量项目（零 Git 痕迹）：自动探测，将 9 个 workflow-* 实体拷贝进 <项目>/.agents/skills/（兼容全部 IDE 扫描器），并写入 .git/info/exclude
 vibe init . --auto --mode isolated
 
-# 已有项目随时切换挂载方式（软链 / 实体拷贝 / 卸载 / 查看状态）：
-vibe skills link | copy | unlink | status
+# 一键升级 vibe 版本并自动同步当前项目（端包 + 根宪章 + 项目级 Skill）：
+vibe update [--check]
+
+# 已有项目随时切换挂载方式（实体拷贝 / 软链 / 卸载 / 查看状态）：
+vibe skills copy | link | unlink | status
 ```
 
 ---
@@ -114,7 +117,8 @@ vibe diff-check 20261207-order-export [--base main]                     # 核验
 vibe verify 20261207-order-export --run                                 # 自动执行各端校验命令并输出证据摘要
 vibe archive 20261207-order-export                                      # 过门禁后回写活规格 & 契约快照并归档
 vibe sync-packs [--router] [--force]                                    # 同步端包；加 --router 安全刷新根宪章（保留项目定制红线）
-vibe skills <link|copy|unlink|status> [--force]                         # 按项目挂载/切换/卸载 .agents/skills/workflow-*（不污染其他窗口）
+vibe skills <copy|link|unlink|status> [--force]                         # 按项目挂载/切换/卸载 .agents/skills/workflow-*（不污染其他窗口）
+vibe update [--check] [--self-only|--project-only] [--force]            # 一键拉取最新 vibe 套件并同步当前项目的端包、根宪章与项目级 Skill
 vibe hook install [--strict]                                            # 安装无痕本地 pre-commit 钩子（.git/hooks/，硬拦密钥 + 范围预警）
 node --test tests/e2e.mjs                                               # 运行零依赖全量回归测试套件（套件自身开发用）
 ```
