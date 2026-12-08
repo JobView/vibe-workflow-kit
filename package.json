@@ -4,7 +4,7 @@
   "description": "Zero-dependency, tool-agnostic, multi-end SDD Vibe Coding engineering workflow kit",
   "type": "module",
   "scripts": {
-    "test": "node --test test/e2e.mjs"
+    "test": "node --test tests/e2e.mjs"
   },
   "bin": {
     "vibe": "./bin/vibe"

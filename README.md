@@ -112,5 +112,5 @@ vibe verify 20261207-order-export --run                                 # 自动
 vibe archive 20261207-order-export                                      # 过门禁后回写活规格 & 契约快照并归档
 vibe sync-packs [--router] [--force]                                    # 同步端包；加 --router 安全刷新根宪章（保留项目定制红线）
 vibe hook install [--strict]                                            # 安装无痕本地 pre-commit 钩子（.git/hooks/，硬拦密钥 + 范围预警）
-node --test test/e2e.mjs                                                # 运行零依赖全量回归测试套件（套件自身开发用）
+node --test tests/e2e.mjs                                               # 运行零依赖全量回归测试套件（套件自身开发用）
 ```
