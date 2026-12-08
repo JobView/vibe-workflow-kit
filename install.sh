@@ -5,14 +5,21 @@ KIT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BIN_TARGET_DIR="${HOME}/.local/bin"
 FORCE=0
 UNINSTALL=0
+GLOBAL_SKILLS=0
 
 for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --global-skills) GLOBAL_SKILLS=1 ;;
     -h|--help)
-      echo "Usage: ./install.sh [--force] [--uninstall]"
-      echo "  Links bin/vibe -> ~/.local/bin/vibe and skills/* -> global agent skill directories."
+      echo "Usage: ./install.sh [--global-skills] [--force] [--uninstall]"
+      echo "  Default: links ONLY bin/vibe -> ~/.local/bin/vibe (zero global skill pollution across unrelated projects)"
+      echo "           and cleans up legacy vibe-workflow-kit global skill symlinks if present."
+      echo "  Project skills are mounted per-project via \`vibe init\` or \`vibe skills link|copy\` into <project>/.agents/skills/."
+      echo "  --global-skills  Opt-in to also symlink skills/* into global agent skill directories."
+      echo "  --force          Replace existing conflicting links/files."
+      echo "  --uninstall      Remove ~/.local/bin/vibe and any owned global skill symlinks."
       exit 0
       ;;
     *)
@@ -22,7 +29,13 @@ for arg in "$@"; do
   esac
 done
 
-# Check Node.js runtime >= 18 and ensure executable bit only when installing
+if [ "$UNINSTALL" = "1" ] && [ "$GLOBAL_SKILLS" = "1" ]; then
+  echo "ERROR: --global-skills and --uninstall cannot be used together." >&2
+  echo "  To remove legacy global skill symlinks while keeping ~/.local/bin/vibe, run: ./install.sh" >&2
+  exit 1
+fi
+
+# Check Node.js runtime >= 18.1 and ensure executable bit only when installing
 if [ "$UNINSTALL" = "0" ]; then
   chmod +x "${KIT_DIR}/bin/vibe"
   if ! command -v node >/dev/null 2>&1; then
@@ -51,6 +64,10 @@ add_skill_target() {
   [ -d "$dir" ] || return 0
   local real_dir
   real_dir="$(CDPATH= cd -- "$dir" && pwd -P)"
+  if [ "$real_dir" = "${KIT_DIR}/skills" ]; then
+    echo "  [WARN]    Skipping target overlapping kit source: $dir" >&2
+    return 0
+  fi
   if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
     for existing in "${SKILL_TARGETS[@]}"; do
       [ "$existing" = "$real_dir" ] && return 0
@@ -59,13 +76,12 @@ add_skill_target() {
   SKILL_TARGETS+=("$real_dir")
 }
 
-# Primary universal skills directory (~/.agents/skills — used by Antigravity & symlinked by Claude Code)
-if [ "$UNINSTALL" = "1" ]; then
-  add_skill_target "${HOME}/.agents/skills" 0
-else
+# Only create ~/.agents/skills when explicitly opting in to --global-skills
+if [ "$UNINSTALL" = "0" ] && [ "$GLOBAL_SKILLS" = "1" ]; then
   add_skill_target "${HOME}/.agents/skills" 1
+else
+  add_skill_target "${HOME}/.agents/skills" 0
 fi
-# Secondary tool-specific directories if installed separately
 add_skill_target "${HOME}/.codex/skills" 0
 add_skill_target "${HOME}/.claude/skills" 0
 add_skill_target "${HOME}/.cursor/skills" 0
@@ -73,6 +89,10 @@ add_skill_target "${HOME}/.cursor/skills" 0
 link_item() {
   local src="$1"
   local dest="$2"
+  if [ "$src" = "$dest" ]; then
+    echo "  [OK]      $dest (source itself)"
+    return 0
+  fi
   if [ -L "$dest" ]; then
     local cur
     cur="$(readlink "$dest")"
@@ -100,20 +120,21 @@ link_item() {
 
 unlink_if_owned() {
   local dest="$1"
+  local label="${2:-REMOVED}"
   if [ -L "$dest" ]; then
     local cur
     cur="$(readlink "$dest")"
     case "$cur" in
       "${KIT_DIR}"/*)
         rm -f "$dest"
-        echo "  [REMOVED] $dest"
+        echo "  [${label}] $dest"
         ;;
       *vibe-workflow-kit/*)
         if [ "$FORCE" = "1" ]; then
           rm -f "$dest"
-          echo "  [REMOVED] $dest (stale link -> $cur)"
+          echo "  [${label}] $dest (stale link -> $cur)"
         else
-          echo "  [WARN]    $dest points to another/moved kit path ($cur); pass --uninstall --force to remove" >&2
+          echo "  [WARN]    $dest points to another/moved kit path ($cur); pass --force to remove" >&2
         fi
         ;;
     esac
@@ -122,12 +143,12 @@ unlink_if_owned() {
 
 if [ "$UNINSTALL" = "1" ]; then
   echo "Uninstalling vibe-workflow-kit symlinks..."
-  unlink_if_owned "${BIN_TARGET_DIR}/vibe"
+  unlink_if_owned "${BIN_TARGET_DIR}/vibe" "REMOVED"
   if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
     for target_dir in "${SKILL_TARGETS[@]}"; do
       for skill_dir in "${KIT_DIR}"/skills/*; do
         [ -d "$skill_dir" ] || continue
-        unlink_if_owned "${target_dir}/$(basename "$skill_dir")"
+        unlink_if_owned "${target_dir}/$(basename "$skill_dir")" "REMOVED"
       done
     done
   fi
@@ -142,15 +163,28 @@ mkdir -p "${BIN_TARGET_DIR}"
 link_item "${KIT_DIR}/bin/vibe" "${BIN_TARGET_DIR}/vibe"
 
 echo ""
-echo "2. Global Agent Skills:"
-if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
-  for target_dir in "${SKILL_TARGETS[@]}"; do
-    echo "  Target: ${target_dir}"
-    for skill_dir in "${KIT_DIR}"/skills/*; do
-      [ -d "$skill_dir" ] || continue
-      link_item "$skill_dir" "${target_dir}/$(basename "$skill_dir")"
+if [ "$GLOBAL_SKILLS" = "1" ]; then
+  echo "2. Global Agent Skills (--global-skills opt-in):"
+  if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
+    for target_dir in "${SKILL_TARGETS[@]}"; do
+      echo "  Target: ${target_dir}"
+      for skill_dir in "${KIT_DIR}"/skills/*; do
+        [ -d "$skill_dir" ] || continue
+        link_item "$skill_dir" "${target_dir}/$(basename "$skill_dir")"
+      done
     done
-  done
+  fi
+else
+  echo "2. Skills Scope: Project-Scoped (default — zero global skill pollution)"
+  if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
+    for target_dir in "${SKILL_TARGETS[@]}"; do
+      for skill_dir in "${KIT_DIR}"/skills/*; do
+        [ -d "$skill_dir" ] || continue
+        unlink_if_owned "${target_dir}/$(basename "$skill_dir")" "CLEANED"
+      done
+    done
+  fi
+  echo "  Mount skills only inside specific projects via: vibe init --auto  (or: vibe skills link|copy)"
 fi
 
 echo ""

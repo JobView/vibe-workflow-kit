@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -59,6 +59,8 @@ const BOOLEAN_FLAGS = new Set([
   'git-exclude',
   'no-git-exclude',
   'copy-skills',
+  'link-skills',
+  'no-skills',
   'help',
 ]);
 
@@ -136,8 +138,21 @@ function parseArgs(argv) {
 const COMMAND_ALLOWED_FLAGS = {
   packs: new Set(),
   caps: new Set(['category']),
-  init: new Set(['auto', 'domains', 'mode', 'git-exclude', 'no-git-exclude', 'name', 'tools', 'copy-skills', 'force']),
+  init: new Set([
+    'auto',
+    'domains',
+    'mode',
+    'git-exclude',
+    'no-git-exclude',
+    'name',
+    'tools',
+    'copy-skills',
+    'link-skills',
+    'no-skills',
+    'force',
+  ]),
   'sync-packs': new Set(['workspace', 'router', 'force']),
+  skills: new Set(['workspace', 'force', 'git-exclude', 'no-git-exclude']),
   doctor: new Set(['workspace']),
   new: new Set(['workspace', 'type', 'size', 'domains', 'title', 'cap', 'spec']),
   status: new Set(['workspace']),
@@ -651,7 +666,8 @@ function autoDetectDomains(targetDir) {
   return detected;
 }
 
-function ensureGitExclude(targetDir, entry) {
+function ensureGitExclude(targetDir, entryOrEntries) {
+  const entries = Array.isArray(entryOrEntries) ? entryOrEntries : [entryOrEntries];
   let excludePath;
   let repoTop;
   try {
@@ -670,14 +686,234 @@ function ensureGitExclude(targetDir, entry) {
     return false;
   }
   const relFromTop = path.relative(fs.realpathSync(repoTop), fs.realpathSync(targetDir)).replace(/\\/g, '/');
-  const fullEntry = relFromTop && relFromTop !== '.' ? `${relFromTop}/${entry.replace(/^\/+/, '')}` : entry;
+  const fullEntries = entries
+    .filter(Boolean)
+    .map((entry) => (relFromTop && relFromTop !== '.' ? `${relFromTop}/${entry.replace(/^\/+/, '')}` : entry));
   ensureDir(path.dirname(excludePath));
   const current = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
-  const lines = current.split(/\r?\n/).map((l) => l.trim());
-  if (lines.includes(fullEntry)) return true;
+  const lines = new Set(current.split(/\r?\n/).map((l) => l.trim()));
+  const missing = fullEntries.filter((e) => !lines.has(e));
+  if (missing.length === 0) return true;
   const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
-  fs.appendFileSync(excludePath, `${prefix}\n# Vibe Coding local isolated workspace (zero git-status trace)\n${fullEntry}\n`, 'utf8');
+  const header = '# Vibe Coding local isolated workspace (zero git-status trace)';
+  const block = current.includes(header) ? `${prefix}${missing.join('\n')}\n` : `${prefix}\n${header}\n${missing.join('\n')}\n`;
+  fs.appendFileSync(excludePath, block, 'utf8');
   return true;
+}
+
+function isRegularFile(filePath) {
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function getProjectBackboneSkills() {
+  const kitSkillsDir = path.join(KIT_DIR, 'skills');
+  if (!fs.existsSync(kitSkillsDir)) return [];
+  return fs
+    .readdirSync(kitSkillsDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== 'vibe-bootstrap')
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((e) => ({ name: e.name, srcDir: path.join(kitSkillsDir, e.name) }));
+}
+
+function getProjectSkillExcludeEntries() {
+  return getProjectBackboneSkills().map((s) => `.agents/skills/${s.name}`);
+}
+
+function validateProjectSkillsTarget(projectRoot) {
+  const agentsDir = path.join(projectRoot, '.agents');
+  const agentsSt = lstatOrNull(agentsDir);
+  if (agentsSt) {
+    if (agentsSt.isSymbolicLink() && !fs.existsSync(agentsDir)) {
+      fail(`Project .agents path is a broken symlink: ${agentsDir}`);
+    }
+    if (!fs.statSync(agentsDir).isDirectory()) {
+      fail(`Project .agents path exists and is not a directory: ${agentsDir}`);
+    }
+  }
+  const skillsDir = path.join(agentsDir, 'skills');
+  const dirSt = lstatOrNull(skillsDir);
+  if (dirSt) {
+    if (dirSt.isSymbolicLink() && !fs.existsSync(skillsDir)) {
+      fail(`Project skills path is a broken symlink: ${skillsDir}`);
+    }
+    if (!fs.statSync(skillsDir).isDirectory()) {
+      fail(`Project skills path exists and is not a directory: ${skillsDir}`);
+    }
+  }
+  const kitSkillsReal = fs.realpathSync(path.join(KIT_DIR, 'skills'));
+  const skillsReal = resolveRealTargetPath(skillsDir);
+  if (
+    skillsReal === kitSkillsReal ||
+    skillsReal.startsWith(kitSkillsReal + path.sep) ||
+    kitSkillsReal.startsWith(skillsReal + path.sep)
+  ) {
+    fail(`Refusing to modify skills path overlapping kit source directory: ${skillsDir} (${skillsReal})`);
+  }
+  return skillsDir;
+}
+
+function isSymlinkToKitSkill(dest, srcDir) {
+  try {
+    const st = lstatOrNull(dest);
+    if (!st || !st.isSymbolicLink()) return false;
+    const realSrc = fs.realpathSync(srcDir);
+    if (fs.existsSync(dest)) {
+      return fs.realpathSync(dest) === realSrc;
+    }
+    const rawTarget = fs.readlinkSync(dest);
+    const parent = path.dirname(dest);
+    const realParent = fs.existsSync(parent) ? fs.realpathSync(parent) : parent;
+    return path.resolve(realParent, rawTarget) === realSrc;
+  } catch {
+    return false;
+  }
+}
+
+function assertNotKitSkillSource(dest, srcDir) {
+  if (fs.existsSync(dest) && fs.realpathSync(dest) === fs.realpathSync(srcDir)) {
+    fail(`Refusing to mutate kit source skill directly: ${dest}`);
+  }
+}
+
+function mountProjectSkills(projectRoot, skillMode, { force = false, quiet = false } = {}) {
+  const skillsDir = validateProjectSkillsTarget(projectRoot);
+  ensureDir(skillsDir);
+
+  const backbone = getProjectBackboneSkills();
+  const counts = { linked: 0, copied: 0, ok: 0, skipped: 0, total: backbone.length, skillsDir };
+
+  for (const { name, srcDir } of backbone) {
+    const dest = path.join(skillsDir, name);
+    const st = lstatOrNull(dest);
+
+    if (skillMode === 'link') {
+      if (st && st.isSymbolicLink()) {
+        if (isSymlinkToKitSkill(dest, srcDir)) {
+          counts.ok++;
+          if (!quiet) console.log(`  ${c('dim', '[OK]')}      .agents/skills/${name} -> ${srcDir}`);
+          continue;
+        }
+        if (!force) {
+          counts.skipped++;
+          if (!quiet) console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} links elsewhere (pass --force to replace)`);
+          continue;
+        }
+        fs.unlinkSync(dest);
+      } else if (st) {
+        assertNotKitSkillSource(dest, srcDir);
+        if (!force) {
+          counts.skipped++;
+          if (!quiet) console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} exists as directory/file (pass --force to replace with symlink)`);
+          continue;
+        }
+        fs.rmSync(dest, { recursive: true, force: true });
+      }
+      fs.symlinkSync(srcDir, dest);
+      counts.linked++;
+      if (!quiet) console.log(`  ${c('green', '[LINKED]')}  .agents/skills/${name} -> ${srcDir}`);
+    } else if (skillMode === 'copy') {
+      if (st && st.isSymbolicLink()) {
+        if (!isSymlinkToKitSkill(dest, srcDir) && !force) {
+          counts.skipped++;
+          if (!quiet) console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} is a foreign symlink (pass --force to replace)`);
+          continue;
+        }
+        fs.unlinkSync(dest);
+        copyDirRecursive(srcDir, dest, { force: true });
+        counts.copied++;
+        if (!quiet) console.log(`  ${c('green', '[COPIED]')}  .agents/skills/${name} (replaced symlink)`);
+        continue;
+      }
+      if (st && !st.isDirectory()) {
+        if (!force) {
+          counts.skipped++;
+          if (!quiet) console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} exists and is not a directory (pass --force to replace)`);
+          continue;
+        }
+        fs.unlinkSync(dest);
+      }
+      if (st && st.isDirectory()) {
+        assertNotKitSkillSource(dest, srcDir);
+        if (!force) {
+          const srcMd = path.join(srcDir, 'SKILL.md');
+          const dstMd = path.join(dest, 'SKILL.md');
+          const same = isRegularFile(srcMd) && isRegularFile(dstMd) && fs.readFileSync(srcMd, 'utf8') === fs.readFileSync(dstMd, 'utf8');
+          if (same) {
+            counts.ok++;
+            if (!quiet) console.log(`  ${c('dim', '[OK]')}      .agents/skills/${name} (up-to-date)`);
+          } else {
+            counts.skipped++;
+            if (!quiet) console.log(`  ${c('cyan', '[DIFF]')}    .agents/skills/${name} differs (pass --force to overwrite)`);
+          }
+          continue;
+        }
+      }
+      copyDirRecursive(srcDir, dest, { force: true });
+      counts.copied++;
+      if (!quiet) console.log(`  ${c('green', '[COPIED]')}  .agents/skills/${name}`);
+    }
+  }
+
+  return counts;
+}
+
+function unmountProjectSkills(projectRoot, { force = false } = {}) {
+  const agentsDir = path.join(projectRoot, '.agents');
+  const skillsDir = path.join(agentsDir, 'skills');
+  if (!lstatOrNull(agentsDir) || !lstatOrNull(skillsDir)) {
+    if (lstatOrNull(agentsDir)) validateProjectSkillsTarget(projectRoot);
+    console.log(c('dim', 'No .agents/skills/ directory found in this project.'));
+    return { removed: 0, skipped: 0 };
+  }
+  validateProjectSkillsTarget(projectRoot);
+
+  const backbone = getProjectBackboneSkills();
+  let removed = 0;
+  let skipped = 0;
+  for (const { name, srcDir } of backbone) {
+    const dest = path.join(skillsDir, name);
+    const st = lstatOrNull(dest);
+    if (!st) continue;
+    if (st.isSymbolicLink()) {
+      const rawTarget = fs.readlinkSync(dest);
+      if (isSymlinkToKitSkill(dest, srcDir) || force) {
+        fs.unlinkSync(dest);
+        removed++;
+        console.log(`  ${c('green', '[REMOVED]')} .agents/skills/${name}`);
+      } else {
+        skipped++;
+        console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} points outside this kit (${rawTarget}); pass --force to remove`);
+      }
+    } else if (st.isDirectory()) {
+      assertNotKitSkillSource(dest, srcDir);
+      const mdPath = path.join(dest, 'SKILL.md');
+      const mdText = isRegularFile(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
+      const looksManaged =
+        mdText.includes('openspec/config.yaml') || mdText.includes('.vibe/workspace/config.yaml');
+      if (looksManaged || force) {
+        fs.rmSync(dest, { recursive: true, force: true });
+        removed++;
+        console.log(`  ${c('green', '[REMOVED]')} .agents/skills/${name}`);
+      } else {
+        skipped++;
+        console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} does not look Vibe-managed (pass --force to remove)`);
+      }
+    } else {
+      if (force) {
+        fs.unlinkSync(dest);
+        removed++;
+        console.log(`  ${c('green', '[REMOVED]')} .agents/skills/${name}`);
+      } else {
+        skipped++;
+        console.log(`  ${c('yellow', '[SKIP]')}    .agents/skills/${name} is a regular file (pass --force to remove)`);
+      }
+    }
+  }
+  return { removed, skipped };
 }
 
 // ---------------------------------------------------------------------------
@@ -1345,6 +1581,8 @@ ${c('cyan', 'Usage:')}
   vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
   vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
   vibe sync-packs [--router] [--force]                 同步验收清单/范例/深度专题；加 --router 安全刷新根宪章(保留定制红线)
+  vibe skills <link|copy|unlink|status> [--force] [--git-exclude|--no-git-exclude]
+                                                       按项目挂载/切换/卸载 .agents/skills/workflow-* (仅当前项目生效，零全局污染)
   vibe hook <install|uninstall|status> [--strict]      安装/卸载无痕本地 pre-commit 兜底钩子(防密钥泄漏 + 范围预警)
   vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
 
@@ -1356,7 +1594,9 @@ ${c('cyan', 'Init Options:')}
   --no-git-exclude                        不写入 .git/info/exclude
   --name <project-name>                   项目名称 (默认取目录名)
   --tools <all|none|claude,cursor,copilot> 生成 5 行多工具指针文件 (root 模式默认 all, isolated 默认 none)
-  --copy-skills                           将 9 个主干 Skill 静态拷贝入项目目录 (默认复用全局软链，仅无全局安装的共享团队仓需要)
+  --copy-skills                           将 9 个 workflow-* 实体拷贝到 <项目>/.agents/skills/ (root 模式默认)
+  --link-skills                           将 9 个 workflow-* 软链到 <项目>/.agents/skills/ (isolated 模式默认，零痕迹自动写 exclude)
+  --no-skills                             跳过项目级 Skill 挂载
   --force                                 覆盖已存在的模板文件
 `);
 }
@@ -1448,6 +1688,27 @@ function cmdInit(positional, flags) {
   const force = Boolean(flags.force);
   const projectName = flags.name || path.basename(targetDir);
 
+  if (flags['git-exclude'] === true && flags['no-git-exclude'] === true) {
+    fail('Options "--git-exclude" and "--no-git-exclude" cannot be used together.');
+  }
+  const skillFlagCount =
+    (flags['copy-skills'] === true ? 1 : 0) +
+    (flags['link-skills'] === true ? 1 : 0) +
+    (flags['no-skills'] === true ? 1 : 0);
+  if (skillFlagCount > 1) {
+    fail('Options "--copy-skills", "--link-skills", and "--no-skills" are mutually exclusive.');
+  }
+  let skillMode = mode === 'isolated' ? 'link' : 'copy';
+  if (flags['no-skills'] === true) skillMode = 'none';
+  else if (flags['copy-skills'] === true) skillMode = 'copy';
+  else if (flags['link-skills'] === true) skillMode = 'link';
+  else if (
+    (flags['copy-skills'] === false && skillMode === 'copy') ||
+    (flags['link-skills'] === false && skillMode === 'link')
+  ) {
+    skillMode = 'none';
+  }
+
   const targetSt = lstatOrNull(targetDir);
   if (targetSt) {
     if (targetSt.isSymbolicLink() && !fs.existsSync(targetDir)) {
@@ -1455,6 +1716,9 @@ function cmdInit(positional, flags) {
     }
     if (!fs.statSync(targetDir).isDirectory()) {
       fail(`Init target exists and is not a directory: ${targetDir}`);
+    }
+    if (skillMode !== 'none') {
+      validateProjectSkillsTarget(targetDir);
     }
   }
 
@@ -1493,7 +1757,6 @@ function cmdInit(positional, flags) {
   const wsRel = path.relative(targetDir, wsDir).replace(/\\/g, '/');
   const rootAgentsFile = mode === 'isolated' ? path.join(wsDir, 'AGENTS.pilot.md') : path.join(targetDir, 'AGENTS.md');
   const rootAgentsRel = path.relative(targetDir, rootAgentsFile).replace(/\\/g, '/');
-  const skillsDest = mode === 'isolated' ? path.join(wsDir, 'skills') : path.join(targetDir, '.agents', 'skills');
 
   ensureDir(wsDir);
   ensureDir(path.join(wsDir, 'adr'));
@@ -1552,13 +1815,10 @@ function cmdInit(positional, flags) {
   });
   writeTextFile(rootAgentsFile, agentsContent, { force });
 
-  // Copy universal backbone skills into project ONLY when explicitly requested (--copy-skills)
-  if (flags['copy-skills']) {
-    const kitSkillsDir = path.join(KIT_DIR, 'skills');
-    for (const entry of fs.readdirSync(kitSkillsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === 'vibe-bootstrap') continue;
-      copyDirRecursive(path.join(kitSkillsDir, entry.name), path.join(skillsDest, entry.name), { force });
-    }
+  // Mount 9 project-scoped workflow-* skills into <project>/.agents/skills/ (zero global pollution)
+  let skillsResult = null;
+  if (skillMode !== 'none') {
+    skillsResult = mountProjectSkills(targetDir, skillMode, { force, quiet: true });
   }
 
   // Generate 5-line multi-tool pointers (toolSet pre-validated above)
@@ -1585,7 +1845,7 @@ function cmdInit(positional, flags) {
     );
   }
 
-  // Zero-trace git exclude for isolated mode
+  // Zero-trace git exclude for isolated mode (covers .vibe/ and project-scoped workflow-* symlinks/dirs)
   let gitExcludeApplied = false;
   const shouldExclude = flags['no-git-exclude']
     ? false
@@ -1593,14 +1853,111 @@ function cmdInit(positional, flags) {
       ? Boolean(flags['git-exclude'])
       : mode === 'isolated';
   if (shouldExclude) {
-    gitExcludeApplied = ensureGitExclude(targetDir, '.vibe/');
+    const excludeEntries = [];
+    if (mode === 'isolated') excludeEntries.push('.vibe/');
+    if (skillMode !== 'none') excludeEntries.push(...getProjectSkillExcludeEntries());
+    if (excludeEntries.length > 0) {
+      gitExcludeApplied = ensureGitExclude(targetDir, excludeEntries);
+    }
   }
 
   console.log(`${c('green', 'Initialized Vibe Workflow Workspace')}`);
   console.log(`  Mode:        ${mode}${gitExcludeApplied ? ' (+ .git/info/exclude zero-trace)' : ''}`);
   console.log(`  Workspace:   ${wsDir}`);
   console.log(`  Router:      ${rootAgentsFile}`);
+  const skillsSummary =
+    skillMode === 'none'
+      ? flags['no-skills'] === true
+        ? 'skipped (--no-skills)'
+        : 'skipped'
+      : skillsResult.skipped > 0
+        ? `${skillMode} -> .agents/skills/ (${skillsResult.total - skillsResult.skipped}/${skillsResult.total} active, ${skillsResult.skipped} skipped — run \`vibe skills status\` or pass --force)`
+        : `${skillMode} -> .agents/skills/ (${skillsResult.total} workflow-* skills)`;
+  console.log(`  Skills:      ${skillsSummary}`);
   console.log(`  Domains:     ${domainSpecs.map((d) => `${d.alias}(${d.pack}->${d.relPath})`).join(', ')}`);
+}
+
+function cmdSkills(positional, flags) {
+  const action = (positional[0] || 'status').toLowerCase();
+  if (!['link', 'copy', 'unlink', 'status'].includes(action)) {
+    fail(
+      `Unknown skills action "${action}". Usage: vibe skills <link|copy|unlink|status> [--force] [--git-exclude|--no-git-exclude]`
+    );
+  }
+  if (flags['git-exclude'] === true && flags['no-git-exclude'] === true) {
+    fail('Options "--git-exclude" and "--no-git-exclude" cannot be used together.');
+  }
+  const ws = locateWorkspace(flags);
+  const force = Boolean(flags.force);
+
+  if (action === 'status') {
+    const skillsDir = path.join(ws.projectRoot, '.agents', 'skills');
+    const backbone = getProjectBackboneSkills();
+    console.log(c('bold', `Project-Scoped Skills — ${ws.config.project_name || path.basename(ws.projectRoot)}`));
+    console.log(c('dim', `Directory: ${skillsDir}\n`));
+    let mounted = 0;
+    for (const { name, srcDir } of backbone) {
+      const dest = path.join(skillsDir, name);
+      const st = lstatOrNull(dest);
+      if (!st) {
+        console.log(`  ${c('dim', '[MISSING]')} ${name}`);
+      } else if (st.isSymbolicLink()) {
+        if (!fs.existsSync(dest)) {
+          console.log(`  ${c('red', '[BROKEN]')}  ${name} -> ${fs.readlinkSync(dest)}`);
+        } else if (!fs.statSync(dest).isDirectory()) {
+          console.log(`  ${c('yellow', '[FILE]')}    ${name} -> ${fs.readlinkSync(dest)} (symlink to non-directory)`);
+        } else if (!isRegularFile(path.join(dest, 'SKILL.md'))) {
+          console.log(`  ${c('yellow', '[INVALID]')} ${name} -> ${fs.readlinkSync(dest)} (missing SKILL.md)`);
+        } else if (isSymlinkToKitSkill(dest, srcDir)) {
+          mounted++;
+          console.log(`  ${c('green', '[LINKED]')}  ${name} -> ${srcDir}`);
+        } else {
+          mounted++;
+          console.log(`  ${c('yellow', '[FOREIGN]')} ${name} -> ${fs.readlinkSync(dest)}`);
+        }
+      } else if (st.isDirectory()) {
+        const srcMd = path.join(srcDir, 'SKILL.md');
+        const dstMd = path.join(dest, 'SKILL.md');
+        if (!isRegularFile(dstMd)) {
+          console.log(`  ${c('yellow', '[INVALID]')} ${name} (missing SKILL.md — run \`vibe skills copy --force\`)`);
+        } else {
+          mounted++;
+          const synced = isRegularFile(srcMd) && fs.readFileSync(srcMd, 'utf8') === fs.readFileSync(dstMd, 'utf8');
+          console.log(
+            `  ${synced ? c('green', '[COPIED]') : c('cyan', '[DIFF]  ')}  ${name}${synced ? '' : ' (run `vibe skills copy --force` to update)'}`
+          );
+        }
+      } else {
+        console.log(`  ${c('yellow', '[FILE]')}    ${name} (unexpected regular file)`);
+      }
+    }
+    console.log(`\nMounted: ${mounted}/${backbone.length} workflow-* skill(s) in .agents/skills/`);
+    return;
+  }
+
+  if (action === 'link' || action === 'copy') {
+    console.log(c('bold', `Mounting Project-Scoped Skills (${action}) — ${ws.config.project_name || path.basename(ws.projectRoot)}\n`));
+    const res = mountProjectSkills(ws.projectRoot, action, { force, quiet: false });
+    const shouldExclude = flags['no-git-exclude']
+      ? false
+      : flags['git-exclude'] !== undefined
+        ? Boolean(flags['git-exclude'])
+        : ws.config.workspace_mode === 'isolated';
+    let excluded = false;
+    if (shouldExclude) {
+      excluded = ensureGitExclude(ws.projectRoot, getProjectSkillExcludeEntries());
+    }
+    console.log(
+      `\nDone: ${action === 'link' ? `${res.linked} linked` : `${res.copied} copied`}, ${res.ok} ok, ${res.skipped} skipped.${excluded ? ' (.git/info/exclude updated for zero git trace)' : ''}`
+    );
+    return;
+  }
+
+  if (action === 'unlink') {
+    console.log(c('bold', `Unmounting Project-Scoped Skills — ${ws.config.project_name || path.basename(ws.projectRoot)}\n`));
+    const res = unmountProjectSkills(ws.projectRoot, { force });
+    console.log(`\nDone: ${res.removed} removed, ${res.skipped} skipped (project custom skills untouched).`);
+  }
 }
 
 function inspectCustomRedlineMarkers(existingText) {
@@ -1770,6 +2127,28 @@ function cmdDoctor(flags) {
     }
   } else {
     warn(`Root router file not found: ${ws.config.root_agents_path}`);
+  }
+
+  const backboneSkills = getProjectBackboneSkills();
+  const skillsDir = path.join(ws.projectRoot, '.agents', 'skills');
+  let mountedSkillCount = 0;
+  let hasInvalidSkill = false;
+  for (const { name } of backboneSkills) {
+    const p = path.join(skillsDir, name);
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory() && isRegularFile(path.join(p, 'SKILL.md'))) {
+      mountedSkillCount++;
+    } else if (lstatOrNull(p)) {
+      hasInvalidSkill = true;
+    }
+  }
+  if (mountedSkillCount === backboneSkills.length) {
+    ok(`Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} (.agents/skills/)`);
+  } else {
+    const recAction = ws.config.workspace_mode === 'isolated' ? 'link' : 'copy';
+    const forceHint = hasInvalidSkill ? ' --force' : '';
+    warn(
+      `Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} in .agents/skills/ — run \`vibe skills ${recAction}${forceHint}\` to mount for this project`
+    );
   }
 
   const maxDomain = Number(ws.config.max_domain_rules_lines || 120);
@@ -2303,11 +2682,18 @@ function scanStagedBlobForSecrets(repoTop, relFile) {
   }
 }
 
+const PROJECT_BACKBONE_SKILL_NAMES = new Set(getProjectBackboneSkills().map((s) => s.name));
+
 function isManagedControlFile(ws, relFile) {
   const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
   const rootAgentsRel = (ws.config.root_agents_path || 'AGENTS.md').replace(/\\/g, '/');
   if (relFile.startsWith(`${wsRel}/`) || relFile.startsWith('.vibe/')) return true;
   if (relFile === rootAgentsRel) return true;
+  if (relFile.startsWith('.agents/skills/')) {
+    const rest = relFile.slice('.agents/skills/'.length);
+    const skillName = rest.split('/')[0];
+    if (PROJECT_BACKBONE_SKILL_NAMES.has(skillName)) return true;
+  }
   if (
     relFile === 'CLAUDE.md' ||
     relFile === '.cursor/rules/00-vibe-router.mdc' ||
@@ -3099,6 +3485,9 @@ switch (cmd) {
     break;
   case 'sync-packs':
     cmdSyncPacks(flags);
+    break;
+  case 'skills':
+    cmdSkills(positional, flags);
     break;
   case 'doctor':
     cmdDoctor(flags);

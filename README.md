@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 两层可组合深度垂直架构（`v1.6.1`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 项目级 Skill 挂载 + 两层可组合深度垂直架构（`v1.7.0`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -28,7 +28,7 @@ vibe-workflow-kit/
 
 ---
 
-## 本机一键全局安装（一次配置，全机所有项目与 AI 工具生效）
+## 本机安装 CLI（默认仅全局装 CLI，Skill 严格按项目挂载、零污染其他窗口）
 
 ```bash
 git clone git@github.com:JobView/vibe-workflow-kit.git ~/workspace/vibe-workflow-kit
@@ -36,21 +36,23 @@ cd ~/workspace/vibe-workflow-kit
 ./install.sh
 ```
 
-`install.sh` 幂等创建软链（修改独立仓即全机即时生效，卸载用 `./install.sh --uninstall`）：
+`install.sh` 默认仅创建全局命令软链（卸载用 `./install.sh --uninstall`）：
 - `~/.local/bin/vibe` → 本仓 `bin/vibe`
-- `~/.agents/skills/<skill>` → 本仓 `skills/*`（覆盖 Antigravity / Claude Code）
-- `~/.codex/skills/<skill>` → 本仓 `skills/*`（若安装 Codex 自动同步）
+- **默认不污染全局 `~/.agents/skills/` / `~/.codex/skills/`**（升级时自动清理旧版本遗留的全局软链，绝不触碰你自己的其他个人 Skill）；如需强制全局生效可显式传 `./install.sh --global-skills`。
 
 ---
 
-## 在任意项目中快速接入
+## 在指定项目中按需引入（Skill 只在该项目生效）
 
 ```bash
-# 对话接入（推荐）：任意 AI 工具打开项目直接说 → "用 vibe-bootstrap 接入 vibe 流程"
+# 个人/团队入仓项目：自动探测各端技术栈，并把 9 个 workflow-* 实体拷贝进 <项目>/.agents/skills/（队友克隆即用）
+vibe init . --auto --mode root
 
-# 命令行接入：
-vibe init . --auto                   # 个人/团队项目：自动探测各端技术栈并入仓
-vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .git/info/exclude（零 git 痕迹）
+# 公司存量项目（零 Git 痕迹）：自动探测，软链 9 个 workflow-* 到 <项目>/.agents/skills/，并写入 .git/info/exclude
+vibe init . --auto --mode isolated
+
+# 已有项目随时切换挂载方式（软链 / 实体拷贝 / 卸载 / 查看状态）：
+vibe skills link | copy | unlink | status
 ```
 
 ---
@@ -59,7 +61,7 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 
 | 场景 | `--type` | 直接对任意 AI 说 |
 | :--- | :---: | :--- |
-| 任意新/老项目首次接入 | - | `用 vibe-bootstrap 接入 vibe 流程` |
+| 任意新/老项目首次接入 | - | 终端执行 `vibe init . --auto --mode root\|isolated`（若装了 `--global-skills` 也可直接说 `用 vibe-bootstrap 接入 vibe 流程`） |
 | S 级小改动（单端 ≤ 3 文件） | `feat/S` | `按 S 级走：帮我改 XXX，先列文件白名单与验收点，改完跑本端校验贴 git diff --stat` |
 | M / L 级新需求或存量改造 | `feat` | `按 workflow-grill 对齐需求（含 Anti-Goals 与路线对比）：<一句话描述>` |
 | Bug 排查 / 测试失败 / 连修 2 轮无进展 | `fix` | `按 workflow-debug-breaker 排查：<现象/报错>（先查三证据与逆向溯源 + RED 测试）` |
@@ -112,6 +114,7 @@ vibe diff-check 20261207-order-export [--base main]                     # 核验
 vibe verify 20261207-order-export --run                                 # 自动执行各端校验命令并输出证据摘要
 vibe archive 20261207-order-export                                      # 过门禁后回写活规格 & 契约快照并归档
 vibe sync-packs [--router] [--force]                                    # 同步端包；加 --router 安全刷新根宪章（保留项目定制红线）
+vibe skills <link|copy|unlink|status> [--force]                         # 按项目挂载/切换/卸载 .agents/skills/workflow-*（不污染其他窗口）
 vibe hook install [--strict]                                            # 安装无痕本地 pre-commit 钩子（.git/hooks/，硬拦密钥 + 范围预警）
 node --test tests/e2e.mjs                                               # 运行零依赖全量回归测试套件（套件自身开发用）
 ```

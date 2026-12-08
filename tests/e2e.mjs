@@ -106,7 +106,7 @@ test('kit integrity: version sync, line budgets, strict zero coupling, packs & c
   assert.doesNotMatch(capsOut.stdout, /mobile\/ui-nav/);
 });
 
-test('single-repo --auto, boolean flag order, --mode validation, no static skill copy, and "." diff-check (A-01, B-02, B-05, B-07)', () => {
+test('single-repo --auto, boolean flag order, --mode validation, project-scoped skills copy, and "." diff-check (A-01, B-02, B-05, B-07)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-single-'));
   try {
     assert.equal(runGit(['init', '-q'], dir).status, 0);
@@ -128,8 +128,10 @@ test('single-repo --auto, boolean flag order, --mode validation, no static skill
     const initRes = runVibe(['init', '--auto', dir, '--mode', 'root', '--tools', 'none'], os.tmpdir());
     assert.equal(initRes.status, 0, initRes.stderr);
     assert.equal(fs.existsSync(path.join(dir, 'openspec', 'config.yaml')), true);
-    // Root mode does NOT silently snapshot static skills unless --copy-skills is passed
-    assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills')), false);
+    // Root mode mounts 9 project-scoped workflow-* skills as real copies in .agents/skills/ by default
+    assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'workflow-grill', 'SKILL.md')), true);
+    assert.equal(fs.lstatSync(path.join(dir, '.agents', 'skills', 'workflow-grill')).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'vibe-bootstrap')), false);
 
     assert.equal(runGit(['add', '-A'], dir).status, 0);
     assert.equal(runGit(['commit', '-qm', 'init vibe'], dir).status, 0);
@@ -465,36 +467,102 @@ test('vibe hook: staged-blob secret check (immune to worktree edit), stripped PA
   }
 });
 
-test('install.sh: sandboxed HOME install & uninstall with symlinked skills dir (B-09)', () => {
+test('install.sh: CLI-only default (zero global skill pollution), --global-skills opt-in, legacy cleanup, source overlap guard & uninstall (B-09)', () => {
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-home-'));
+  const freshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-freshhome-'));
+  const overlapHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-overlaphome-'));
   try {
+    // P2-1: contradictory --global-skills --uninstall rejected
+    const badCombo = spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--global-skills', '--uninstall'], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: freshHome },
+    });
+    assert.notEqual(badCombo.status, 0);
+
+    // Fresh HOME: default install must NOT create ~/.agents/skills
+    const freshInst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: freshHome },
+    });
+    assert.equal(freshInst.status, 0, freshInst.stdout + freshInst.stderr);
+    assert.equal(fs.lstatSync(path.join(freshHome, '.local', 'bin', 'vibe')).isSymbolicLink(), true);
+    assert.throws(() => fs.lstatSync(path.join(freshHome, '.agents', 'skills')));
+
+    // P0-1: ~/.agents/skills -> KIT_DIR/skills must NEVER destroy kit source on --global-skills --force
+    fs.mkdirSync(path.join(overlapHome, '.agents'), { recursive: true });
+    fs.symlinkSync(path.join(KIT_DIR, 'skills'), path.join(overlapHome, '.agents', 'skills'));
+    const overlapInst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--global-skills', '--force'], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: overlapHome },
+    });
+    assert.equal(overlapInst.status, 0, overlapInst.stdout + overlapInst.stderr);
+    assert.match(overlapInst.stderr, /overlapping kit source/);
+    assert.equal(fs.lstatSync(path.join(KIT_DIR, 'skills', 'workflow-grill')).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(KIT_DIR, 'skills', 'workflow-grill', 'SKILL.md')), true);
+
     // Symlinked ~/.agents/skills (common with dotfiles/Stow/Nix) — previously crashed Bash 3.2 set -u
     const realSkills = path.join(fakeHome, 'dotfiles-skills');
     fs.mkdirSync(realSkills, { recursive: true });
+    fs.mkdirSync(path.join(realSkills, 'my-personal-skill'), { recursive: true });
+    fs.writeFileSync(path.join(realSkills, 'my-personal-skill', 'SKILL.md'), '# personal\n');
     fs.mkdirSync(path.join(fakeHome, '.agents'), { recursive: true });
     fs.symlinkSync(realSkills, path.join(fakeHome, '.agents', 'skills'));
 
-    const inst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
+    // Default install: CLI only, ZERO global skills installed
+    const instDefault = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
       cwd: KIT_DIR,
       encoding: 'utf8',
       env: { ...process.env, HOME: fakeHome },
     });
-    assert.equal(inst.status, 0, inst.stdout + inst.stderr);
+    assert.equal(instDefault.status, 0, instDefault.stdout + instDefault.stderr);
     assert.equal(fs.lstatSync(path.join(fakeHome, '.local', 'bin', 'vibe')).isSymbolicLink(), true);
+    assert.throws(() => fs.lstatSync(path.join(realSkills, 'workflow-scenario')));
+    assert.equal(fs.existsSync(path.join(realSkills, 'my-personal-skill', 'SKILL.md')), true);
+
+    // Explicit --global-skills opt-in links all skills globally
+    const instGlobal = spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--global-skills'], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(instGlobal.status, 0, instGlobal.stdout + instGlobal.stderr);
     assert.equal(fs.lstatSync(path.join(realSkills, 'workflow-scenario')).isSymbolicLink(), true);
 
+    // Non-tautological --uninstall test: removes BOTH CLI AND active global skill symlinks
     const uninst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--uninstall'], {
       cwd: KIT_DIR,
       encoding: 'utf8',
       env: { ...process.env, HOME: fakeHome },
     });
     assert.equal(uninst.status, 0, uninst.stdout + uninst.stderr);
-    assert.equal(fs.existsSync(path.join(fakeHome, '.local', 'bin', 'vibe')), false);
-    assert.equal(fs.existsSync(path.join(realSkills, 'workflow-scenario')), false);
+    assert.throws(() => fs.lstatSync(path.join(fakeHome, '.local', 'bin', 'vibe')));
+    assert.throws(() => fs.lstatSync(path.join(realSkills, 'workflow-scenario')));
+    assert.equal(fs.existsSync(path.join(realSkills, 'my-personal-skill', 'SKILL.md')), true);
+
+    // Re-install global then run default install to prove legacy cleanup while keeping personal skill
+    assert.equal(
+      spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--global-skills'], {
+        cwd: KIT_DIR,
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeHome },
+      }).status,
+      0
+    );
+    const instClean = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
+      cwd: KIT_DIR,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(instClean.status, 0, instClean.stdout + instClean.stderr);
+    assert.throws(() => fs.lstatSync(path.join(realSkills, 'workflow-scenario')));
+    assert.equal(fs.existsSync(path.join(realSkills, 'my-personal-skill', 'SKILL.md')), true);
 
     // R2-17: Broken symlinked ~/.agents/skills must warn and not crash mkdir -p
     fs.rmSync(realSkills, { recursive: true, force: true });
-    const brokenInst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh')], {
+    const brokenInst = spawnSync('bash', [path.join(KIT_DIR, 'install.sh'), '--global-skills'], {
       cwd: KIT_DIR,
       encoding: 'utf8',
       env: { ...process.env, HOME: fakeHome },
@@ -503,6 +571,8 @@ test('install.sh: sandboxed HOME install & uninstall with symlinked skills dir (
     assert.match(brokenInst.stderr, /Skipping broken symlink/);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(freshHome, { recursive: true, force: true });
+    fs.rmSync(overlapHome, { recursive: true, force: true });
   }
 });
 
@@ -1057,5 +1127,125 @@ test('round-4 adversarial regressions: DB URI templates, Redis AUTH, sibling/sub
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(multiRoot, { recursive: true, force: true });
     fs.rmSync(uncreatedDir, { recursive: true, force: true });
+  }
+});
+
+test('project-scoped skills: isolated symlink + zero git trace (no global ignore), root copy, vibe skills link|copy|unlink|status & P0/P1 safety guards', () => {
+  const dir = makeTempGitRepo('vibe-skills-');
+  const overlapDir = makeTempGitRepo('vibe-skills-overlap-');
+  const falseFlagDir = makeTempGitRepo('vibe-skills-false-');
+  const cleanGitEnv = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  try {
+    // Mutual exclusion checks
+    assert.notEqual(runVibe(['init', '.', '--mode', 'isolated', '--link-skills', '--copy-skills'], dir).status, 0);
+    assert.notEqual(runVibe(['init', '.', '--mode', 'isolated', '--no-skills', '--link-skills'], dir).status, 0);
+    assert.notEqual(runVibe(['init', '.', '--mode', 'isolated', '--git-exclude', '--no-git-exclude'], dir).status, 0);
+
+    // P0-1 & P2-2: .agents/skills -> KIT_DIR/skills refuses init BEFORE creating .vibe/workspace/
+    fs.mkdirSync(path.join(overlapDir, '.agents'), { recursive: true });
+    fs.symlinkSync(path.join(KIT_DIR, 'skills'), path.join(overlapDir, '.agents', 'skills'));
+    const overlapInit = runVibe(['init', '.', '--mode', 'isolated', '--domains', 'backend:backend-node:server'], overlapDir);
+    assert.notEqual(overlapInit.status, 0);
+    assert.match(overlapInit.stderr, /overlapping kit source/);
+    assert.equal(fs.existsSync(path.join(overlapDir, '.vibe')), false, 'must fail before creating .vibe/');
+    assert.equal(fs.existsSync(path.join(KIT_DIR, 'skills', 'workflow-grill', 'SKILL.md')), true);
+
+    // P1-1: --copy-skills=false (root) and --link-skills=false (isolated) skip mounting
+    assert.equal(
+      runVibe(['init', '.', '--mode', 'isolated', '--link-skills=false', '--domains', 'backend:backend-node:server'], falseFlagDir).status,
+      0
+    );
+    assert.throws(() => fs.lstatSync(path.join(falseFlagDir, '.agents', 'skills', 'workflow-grill')));
+
+    // Pre-existing custom project skill inside .agents/skills/ MUST never be touched or hidden
+    const customSkillDir = path.join(dir, '.agents', 'skills', 'team-custom-skill');
+    fs.mkdirSync(customSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(customSkillDir, 'SKILL.md'), '---\nname: team-custom-skill\n---\n# Custom\n');
+    assert.equal(runGit(['add', '-A'], dir, cleanGitEnv).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'add custom project skill'], dir, cleanGitEnv).status, 0);
+
+    // Isolated init defaults to symlink mounting in .agents/skills/workflow-* + .git/info/exclude zero git trace
+    const isoInit = runVibe(
+      ['init', '.', '--mode', 'isolated', '--domains', 'backend:backend-node:server'],
+      dir
+    );
+    assert.equal(isoInit.status, 0, isoInit.stderr);
+    assert.match(isoInit.stdout, /link -> \.agents\/skills\/ \(9 workflow-\* skills\)/);
+    const grillPath = path.join(dir, '.agents', 'skills', 'workflow-grill');
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), true, 'isolated init must symlink workflow-* into .agents/skills/');
+    assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'workflow-subagent', 'SKILL.md')), true);
+    assert.throws(() => fs.lstatSync(path.join(dir, '.agents', 'skills', 'vibe-bootstrap')));
+
+    // ZERO git trace EVEN WITH GIT_CONFIG_GLOBAL=/dev/null
+    const statusIso = runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim();
+    assert.equal(statusIso, '', `isolated init with symlinked skills must leave ZERO git trace without global gitignore, got: ${statusIso}`);
+
+    // P2-4: Exact managed skill names in .git/info/exclude do NOT hide user's own workflow-deploy skill
+    const customWfDir = path.join(dir, '.agents', 'skills', 'workflow-deploy');
+    fs.mkdirSync(customWfDir, { recursive: true });
+    fs.writeFileSync(path.join(customWfDir, 'SKILL.md'), '# custom deploy\n');
+    const customStatus = runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim();
+    assert.match(customStatus, /\.agents\/skills\/workflow-deploy/, 'custom workflow-* project skill must NOT be hidden by exclude');
+    fs.rmSync(customWfDir, { recursive: true, force: true });
+
+    // vibe doctor reports 9/9 project skills mounted
+    const doc9 = runVibe(['doctor'], dir);
+    assert.equal(doc9.status, 0, doc9.stderr);
+    assert.match(doc9.stdout, /Project skills mounted: 9\/9/);
+
+    // vibe skills status reports LINKED
+    const stLink = runVibe(['skills', 'status'], dir);
+    assert.equal(stLink.status, 0);
+    assert.match(stLink.stdout, /\[LINKED\]\s+workflow-subagent/);
+    assert.match(stLink.stdout, /Mounted: 9\/9/);
+
+    // Switch link -> copy seamlessly (replaces kit symlinks with real copies, keeps zero git trace in isolated mode)
+    const toCopy = runVibe(['skills', 'copy'], dir);
+    assert.equal(toCopy.status, 0, toCopy.stderr);
+    assert.equal(fs.lstatSync(grillPath).isSymbolicLink(), false, 'vibe skills copy must replace symlink with real directory');
+    assert.equal(fs.existsSync(path.join(grillPath, 'SKILL.md')), true);
+    assert.equal(runGit(['status', '--porcelain'], dir, cleanGitEnv).stdout.trim(), '', 'copied workflow-* must also stay zero git trace in isolated mode');
+
+    // P1-2: unlink removes copied Vibe directories without --force while keeping team-custom-skill
+    const unlCopied = runVibe(['skills', 'unlink'], dir);
+    assert.equal(unlCopied.status, 0, unlCopied.stderr);
+    assert.throws(() => fs.lstatSync(grillPath));
+    assert.equal(fs.existsSync(path.join(customSkillDir, 'SKILL.md')), true, 'unlink must NEVER remove project custom skills');
+
+    // P1-2 & P1-4: EISDIR safety when SKILL.md is a directory, empty dir not counted as mounted, regular file & stale exported symlink removed on --force
+    fs.mkdirSync(path.join(grillPath, 'SKILL.md'), { recursive: true });
+    const auditPath = path.join(dir, '.agents', 'skills', 'workflow-audit');
+    fs.writeFileSync(auditPath, 'stray file');
+    const slicePath = path.join(dir, '.agents', 'skills', 'workflow-slice');
+    fs.symlinkSync('/tmp/my-exported-kit-9999/skills/workflow-slice', slicePath);
+    const stEdge = runVibe(['skills', 'status'], dir);
+    assert.equal(stEdge.status, 0, stEdge.stderr);
+    assert.match(stEdge.stdout, /\[INVALID\]\s+workflow-grill/);
+    assert.match(stEdge.stdout, /\[FILE\]\s+workflow-audit/);
+    assert.match(stEdge.stdout, /\[BROKEN\]\s+workflow-slice/);
+    assert.match(stEdge.stdout, /Mounted: 0\/9/);
+    const docEdge = runVibe(['doctor'], dir);
+    assert.match(docEdge.stdout, /Project skills mounted: 0\/9[\s\S]*--force/);
+    assert.equal(runVibe(['skills', 'unlink', '--force'], dir).status, 0);
+    assert.throws(() => fs.lstatSync(grillPath));
+    assert.throws(() => fs.lstatSync(auditPath));
+    assert.throws(() => fs.lstatSync(slicePath));
+
+    // Re-link and verify doctor returns to 9/9
+    assert.equal(runVibe(['skills', 'link'], dir).status, 0);
+    assert.match(runVibe(['doctor'], dir).stdout, /Project skills mounted: 9\/9/);
+
+    // Verify diff-check exempts managed .agents/skills/workflow-grill/SKILL.md from scope but STILL catches secret leaks inside it!
+    assert.equal(runVibe(['new', 'skill-guard', '--type', 'spike', '--domains', 'backend'], dir).status, 0);
+    assert.equal(runVibe(['skills', 'copy', '--no-git-exclude'], dir).status, 0);
+    // Temporarily test root-like tracked diff-check on workflow-grill vs custom skill
+    fs.writeFileSync(path.join(customSkillDir, 'SKILL.md'), '# edited custom\n');
+    const dcCustom = runVibe(['diff-check', 'skill-guard'], dir);
+    assert.notEqual(dcCustom.status, 0, 'custom project skill edits must NOT be exempted by isManagedControlFile');
+    assert.match(dcCustom.stdout, /\.agents\/skills\/team-custom-skill\/SKILL\.md/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(overlapDir, { recursive: true, force: true });
+    fs.rmSync(falseFlagDir, { recursive: true, force: true });
   }
 });
