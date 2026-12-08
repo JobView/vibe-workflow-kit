@@ -17,7 +17,7 @@
 
 ## 4. 环境防串味与浏览器实测边界
 - 严禁硬编码后端域名或测试 Token；发版构建前校验产物 API BaseURL 与目标环境一致。
-- **日常开发默认仅本地 `tsc --noEmit` + `npm run build` 校验**；仅在明确要求联调验收/UI 排查时使用浏览器自动化工具（如 Playwright / DevTools MCP / 本地受管浏览器）实测（Console/Network/Hydration 0 报错 + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）；未经明确指令严禁远程发布。
+- **日常开发默认仅本地 `tsc --noEmit` + `npm run build` 校验**；仅在明确要求联调验收/UI 排查时，**优先检测并使用 `ego-browser`（Ego Lite 及其 Skill/MCP，复用登录态；首次先跑 `ego-browser skill`）**，未安装则自动退化为默认/内置浏览器或 DevTools MCP / Playwright 实测（Console/Network/Hydration 0 报错 + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）；未经明确指令严禁远程发布。
 
 ## 5. 项目定制条款（按需补充，严控总长 ≤ 120 行）
 - <!-- TODO: 补充本项目目录约定、设计系统路径、包管理器与测试命令 -->

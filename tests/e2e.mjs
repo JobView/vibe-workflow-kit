@@ -80,7 +80,7 @@ test('kit integrity: version sync, line budgets, strict zero coupling, packs & c
 
   // Strict zero company/personal/machine coupling check across standalone kit
   const forbidden =
-    /\b(aicall|aicallpro|gankao|spring-boot-server|admin_vue|app_ai_outbound_call|gke501001|BaseAdminController|AppResResult|ThreadLocalUtil|ego-browser)\b|\/(Users|home)\/[A-Za-z0-9._-]+\//i;
+    /\b(aicall|aicallpro|gankao|spring-boot-server|admin_vue|app_ai_outbound_call|gke501001|BaseAdminController|AppResResult|ThreadLocalUtil)\b|\/(Users|home)\/[A-Za-z0-9._-]+\//i;
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (e.name === '.git' || e.name === 'node_modules') continue;

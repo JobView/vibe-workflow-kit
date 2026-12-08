@@ -3811,6 +3811,7 @@ function cmdHook(positional, flags) {
 const EXPORT_ALLOWLIST = [
   'bin',
   'capabilities',
+  'docs',
   'domain-packs',
   'skills',
   'templates',

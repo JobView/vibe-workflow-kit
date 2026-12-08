@@ -5,6 +5,8 @@
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
 
+> **完整文档**：新手接入、双模式选型、端到端实战与常见问题，请直接阅读 [**项目接入与使用指南**](./docs/项目接入与使用指南.md)。
+
 ---
 
 ## 核心架构：两层可组合垂直体系（零重复 + 按需挂载）
@@ -13,6 +15,7 @@
 vibe-workflow-kit/
 ├── bin/vibe               # 零依赖 Node ESM 本地 CLI（无需 npm install）
 ├── install.sh             # 一键全局软链安装/卸载脚本
+├── docs/                  # 完整项目接入与日常使用指南（项目接入与使用指南.md）
 ├── skills/                # 10 个跨 AI 工具通用主干 Skill（含 workflow-scenario 多场景路由 + workflow-subagent 子代理编排）
 ├── capabilities/          # 【第一层】分类治理的公共能力卡（支持平文件 & INDEX + references/ 深度专题包）
 │   ├── server/            # 服务端技术能力：database/(6 refs) / redis/(4 refs) / api-security / observability / async-mq
@@ -39,6 +42,7 @@ cd ~/workspace/vibe-workflow-kit
 `install.sh` 默认仅创建全局命令软链（卸载用 `./install.sh --uninstall`）：
 - `~/.local/bin/vibe` → 本仓 `bin/vibe`
 - **默认不污染全局 `~/.agents/skills/` / `~/.codex/skills/`**（升级时自动清理旧版本遗留的全局软链，绝不触碰你自己的其他个人 Skill）；如需强制全局生效可显式传 `./install.sh --global-skills`。
+- **可选 Web 验证浏览器**：涉及前端联调 / UI 视觉验收时，工作流**优先使用专为 AI 定制的 Ego 浏览器（`ego-browser` / Ego Lite 及其 Skill/MCP，复用登录态）**；未安装时自动优雅退化为默认/内置浏览器或 Chrome DevTools MCP / Playwright，无硬依赖。
 
 ---
 
@@ -57,6 +61,24 @@ vibe update [--check]
 # 已有项目随时切换挂载方式（实体拷贝 / 软链 / 卸载 / 查看状态）：
 vibe skills copy | link | unlink | status
 ```
+
+---
+
+## 版本更新与项目同步（`vibe update`）
+
+```bash
+# 只读检查远端是否有新版本，以及当前项目端包/根宪章/项目级 Skill 是否有可同步项
+vibe update --check
+
+# 在项目目录内一键更新（自动 ff-only 拉取最新套件 + 自动切换新版 CLI 同步当前项目）
+vibe update                  # 别名: vibe upgrade
+
+# 仅更新本机套件 / 仅离线同步当前项目
+vibe update --self-only
+vibe update --project-only
+```
+
+> 升级全程自动保护本机未提交修改、各端 `rules.md`/`domain.yaml`、`custom-redlines` 定制红线及项目自有非 Vibe 技能；`isolated` 模式更新后依然保持零 Git 痕迹。详细步骤见 [`docs/项目接入与使用指南.md`](./docs/项目接入与使用指南.md)。
 
 ---
 

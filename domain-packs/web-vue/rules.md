@@ -19,7 +19,7 @@
 - 严格区分 `dev / test / preview / prod` 构建模式，严禁在源码写死任何环境后端域名；**发布前必须执行构建产物 API Host 断言检查**（杜绝把生产 API 打进测试包或反向误打）。
 
 ## 5. 浏览器实测与发布边界
-- **日常开发默认仅本地 `typecheck` + `npm run build` 校验，不自动跑耗时浏览器走查**；仅在明确要求联调验收、视觉排查或工单闭环时，使用浏览器自动化工具（如 Playwright / DevTools MCP / 本地受管浏览器）实测（DOM snapshot + Console 0 新增报错 + Network 0 异常 4xx/5xx + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）。
+- **日常开发默认仅本地 `typecheck` + `npm run build` 校验，不自动跑耗时浏览器走查**；仅在明确要求联调验收、视觉排查或工单闭环时，**优先检测并使用 `ego-browser`（Ego Lite 及其 Skill/MCP，复用登录态；首次先跑 `ego-browser skill`）**，未安装则自动退化为默认/内置浏览器或 DevTools MCP / Playwright 实测（DOM snapshot + Console 0 新增报错 + Network 0 异常 4xx/5xx + 截图留证；遇登录/2FA 主动交权，禁整库清 Cookie）。
 - 未经明确指令严禁执行 `npm run deploy:*` 远程发布。
 
 ## 6. 项目定制条款（按需补充，严控总长 ≤ 120 行）

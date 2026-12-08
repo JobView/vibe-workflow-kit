@@ -39,6 +39,7 @@ description: 验收门禁、消融简化、活规格归档与复盘反哺（在�
 
 ### 第 3 步：分端新鲜自动化验收（代码类场景必做，`spike` 纯预研免跑构建）
 - 对每个涉及端，对照 `domains/<端>/verify-checklist.md` 并运行 `vibe verify <change-id> --run`（编译、全量/模块单测、类型检查、静态分析等），完整读取输出。
+- 如本次明确要求浏览器 UI / 联调实测：**优先检测并使用 `ego-browser`（Ego Lite 配套 Skill/MCP，首次执行先跑 `ego-browser skill` 读取本机版本手册）**；若本机未安装 `ego-browser`，则自动退化为当前 AI 工具默认/内置浏览器，绝不阻塞验收。
 
 ### 第 4 步：填报三段式验收证据单（`verify.md`）与场景工件收口
 - **`feat`/`fix`/`perf`/`refactor`/`hotfix`**：完整填好 `verify.md`（消除所有 `<!-- TODO -->`）并同步完成对应场景工件（`rca.md` / `benchmark.md` / `refactor.md` / `incident.md`）；
