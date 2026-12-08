@@ -9,6 +9,7 @@ final user = ref.watch(userControllerProvider).value;
 return Text(user?.name ?? '');
 
 // ✅ Correct：使用 .select 只订阅 name 字段，其他字段变化零重建
+// （注：Riverpod 3 的 async.value 在错误态安全返回 null；若为 Riverpod 2.x 必须改用 async.valueOrNull，否则错误态会直接重抛异常！）
 final userName = ref.watch(
   userControllerProvider.select((async) => async.value?.name ?? ''),
 );

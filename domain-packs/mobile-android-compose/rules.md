@@ -9,7 +9,7 @@
 
 ## 2. Navigation 3 / 多 Tab 返回栈硬坑
 - 多个 Tab 子栈必须**显式逐个无条件声明** `rememberNavBackStack`，**严禁放进 `for` 循环、`associateWith` 或 `when`/`if` 条件分支**（`remember` 槽位撞键会导致状态串乱），且每条子栈独立持有一套 `SaveableStateHolder` + `ViewModelStore` decorator。
-- Navigation 3 Route 必须标注 `@Serializable` 支持进程重建恢复；单页转场例外通过 entry metadata 覆盖，禁止页面手写全局转场。
+- Navigation 3 Route 必须实现 `NavKey` 接口且标注 `@Serializable`（如 `sealed interface AppRoute : NavKey`）以通过 `rememberNavBackStack` 编译并支持进程重建恢复；单页转场例外通过 entry metadata 覆盖，禁止页面手写全局转场。
 
 ## 3. 协程、Retrofit 与混淆红线
 - **严禁捕获 `CancellationException` 后吞掉不重抛**；严禁在主线程执行阻塞 IO。

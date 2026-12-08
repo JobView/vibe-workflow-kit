@@ -21,7 +21,9 @@ private final ReentrantLock lock = new ReentrantLock();
 public Token getOrRefreshToken() {
     lock.lock();
     try {
-        if (isExpired()) return httpClient.fetchNewToken();
+        if (isExpired()) {
+            cachedToken = httpClient.fetchNewToken();
+        }
         return cachedToken;
     } finally {
         lock.unlock();

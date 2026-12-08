@@ -14,9 +14,11 @@ fun provisionAccount(tenantId: String, userId: String) {
 
 // ✅ Correct：两段短事务（预占 PENDING -> 事务外调外部 API -> 短事务确认 ACTIVE 或补偿 FAILED）
 fun provisionAccount(tenantId: String, userId: String) {
-    val account = txTemplate.execute { accountMapper.insertPendingWithQuotaLock(tenantId, userId) }
+    val account = checkNotNull(txTemplate.execute {
+        accountMapper.insertPendingWithQuotaLock(tenantId, userId)
+    }) // TransactionTemplate.execute 返回 @Nullable，Kotlin 严格空安全下显式解包
     val remoteResult = runCatching { externalClient.createAccount(account) } // 事务外带超时调用
-    txTemplate.execute {
+    txTemplate.executeWithoutResult {
         remoteResult.fold(
             onSuccess = { accountMapper.markActive(account.id, it.remoteId) },
             onFailure = { accountMapper.markFailedAndReleaseQuota(account.id, it.message) }

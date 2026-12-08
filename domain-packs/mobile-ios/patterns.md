@@ -15,7 +15,7 @@ Sources/
 
 ## 2. 黄金范例：安全 Codable DTO + @MainActor ViewModel + .task 自动取消
 ```swift
-struct TaskDTO: Codable, Identifiable, Equatable {
+struct TaskDTO: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let status: String? // 服务端可能缺省的字段用可选防解码崩溃
@@ -36,6 +36,14 @@ final class TaskListViewModel: ObservableObject {
         do { items = try await repo.fetchTasks() }
         catch is CancellationError { return }
         catch { errorMessage = error.localizedDescription }
+    }
+}
+
+struct TaskListView: View {
+    @StateObject var vm: TaskListViewModel
+    var body: some View {
+        List(vm.items) { Text($0.title) }
+            .task { await vm.load() } // 视图消失自动取消任务
     }
 }
 ```

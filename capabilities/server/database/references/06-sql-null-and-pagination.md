@@ -28,10 +28,10 @@ WHERE NOT EXISTS (
 val orders = orderMapper.listRecent(tenantId)
 return orders.map { it to userMapper.selectById(it.userId) }
 
-// ✅ Correct：单次 Batch IN 预加载到 Map，总查询恒定为 2 次
+// ✅ Correct：单次带租户隔离的 Batch IN 预加载到 Map（MyBatis-Plus 3.5.8+ 用 selectByIds 替代已废弃 selectBatchIds），总查询恒定为 2 次
 val orders = orderMapper.listRecent(tenantId)
 val userIds = orders.map { it.userId }.distinct()
-val userMap = if (userIds.isEmpty()) emptyMap() else userMapper.selectBatchIds(userIds).associateBy { it.id }
+val userMap = if (userIds.isEmpty()) emptyMap() else userMapper.listByTenantAndIds(tenantId, userIds).associateBy { it.id }
 return orders.map { it to userMap[it.userId] }
 ```
 

@@ -15,7 +15,9 @@ class TaskListController extends _$TaskListController {
 
   Future<void> reload() async {
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() => ref.read(taskRepoProvider).fetchTasks());
+    final next = await AsyncValue.guard(() => ref.read(taskRepoProvider).fetchTasks());
+    if (!ref.mounted) return; // Riverpod 3；2.x 项目改用 ref.onDispose(() => disposed = true) 判活
+    state = next;
   }
 }
 ```

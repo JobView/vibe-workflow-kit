@@ -2,8 +2,8 @@
 
 > **篇幅预算**：≤ 120 行。移动端公共红线见能力卡：`mobile/ui-nav`、`mobile/network-offline`、`mobile/release-device`；标准目录树与黄金样板见 `patterns.md`。
 
-## 1. 状态管理与不可变模型锁死（Riverpod + Freezed）
-- **状态管理唯一锁死 `Riverpod`（优先 `@riverpod` 注解代码生成）**，严禁引入或混用 GetX / Provider / BLoC；**严禁使用已淘汰的 `StateNotifierProvider` 写新逻辑**，一律使用 `Notifier` / `AsyncNotifier`。
+## 1. 状态管理与不可变模型锁死（Riverpod 3 + Freezed 3）
+- **状态管理唯一锁死 `Riverpod 3`（优先 `@riverpod` 注解代码生成）**，严禁引入或混用 GetX / Provider / BLoC；**严禁使用已淘汰的 `StateNotifierProvider` 写新逻辑**，一律使用 `Notifier` / `AsyncNotifier`。（若存量项目停留在 Riverpod 2.x / Freezed 2.x，以 `pubspec.yaml` 为准：用 `async.valueOrNull` 替代 `async.value` 防错误态重抛，用 `ref.onDispose` 标志位替代 `ref.mounted`。）
 - **所有 State 与网络 DTO 必须使用 `@freezed`（配合 `json_serializable`）生成不可变模型**，严禁手写冗长 `copyWith` / `==` / `fromJson` 或透传动态 `Map<String, dynamic>`。
 - 改动 `@freezed` / `@riverpod` 定义后必须运行 `dart run build_runner build --delete-conflicting-outputs` 同步 `*.freezed.dart` / `*.g.dart`。
 

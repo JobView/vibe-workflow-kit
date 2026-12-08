@@ -24,7 +24,7 @@ await redis.del(...keys);
 let cursor = '0';
 do {
   const [next, batch] = await redis.scan(cursor, 'MATCH', 'myapp:prod:tenant_1:*', 'COUNT', 200);
-  if (batch.length) await redis.unlink(...batch); // UNLINK 非阻塞释放
+  if (batch.length) await redis.unlink(...batch); // UNLINK 非阻塞释放（Redis Cluster 下不同槽位须用 {hashTag} 或 pipeline 逐个 unlink 防 CROSSSLOT）
   cursor = next;
 } while (cursor !== '0');
 ```

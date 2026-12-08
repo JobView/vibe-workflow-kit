@@ -13,7 +13,7 @@
 
 ## 3. 请求生命周期与本地安全存储
 - 页面销毁或搜索输入变化时，主动取消过期在途请求（防旧响应覆盖新结果引发竞态错乱）；写操作按钮带防抖/防连点。
-- **敏感凭证（AccessToken / RefreshToken / 用户秘钥）只能存入系统加密存储**（Android Keystore/EncryptedSharedPreferences、iOS Keychain、Flutter `flutter_secure_storage`），严禁明文写入普通 SharedPreferences/UserDefaults 或打印到日志。
+- **敏感凭证（AccessToken / RefreshToken / 用户秘钥）只能存入系统加密存储**（Android Keystore + Jetpack DataStore/Tink，避免已废弃的 `EncryptedSharedPreferences`；iOS Keychain；Flutter `flutter_secure_storage`），严禁明文写入普通 SharedPreferences/UserDefaults 或打印到日志。
 
 ## 黄金骨架（Single-Flight 并发 401 刷新协议）
 ```text

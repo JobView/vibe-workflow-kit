@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -133,19 +133,74 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
+const COMMAND_ALLOWED_FLAGS = {
+  packs: new Set(),
+  caps: new Set(['category']),
+  init: new Set(['auto', 'domains', 'mode', 'git-exclude', 'no-git-exclude', 'name', 'tools', 'copy-skills', 'force']),
+  'sync-packs': new Set(['workspace', 'router', 'force']),
+  doctor: new Set(['workspace']),
+  new: new Set(['workspace', 'type', 'size', 'domains', 'title', 'cap', 'spec']),
+  status: new Set(['workspace']),
+  context: new Set(['workspace', 'domain', 'cap', 'patterns', 'refs']),
+  'diff-check': new Set(['workspace', 'base']),
+  verify: new Set(['workspace', 'domain', 'run']),
+  archive: new Set(['workspace', 'force']),
+  hook: new Set(['workspace', 'strict', 'force']),
+  export: new Set(['force']),
+  help: new Set(),
+  '-h': new Set(),
+  '--help': new Set(),
+  '-v': new Set(),
+  '--version': new Set(),
+};
+
+function validateCommandFlags(cmdName, flags) {
+  if (!cmdName || flags.help) return;
+  const allowed = COMMAND_ALLOWED_FLAGS[cmdName];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (key === 'help' || allowed.has(key)) continue;
+    let hint = '';
+    if (key === 'domain' && allowed.has('domains')) hint = ' Did you mean "--domains"?';
+    else if (key === 'domains' && allowed.has('domain')) hint = ' Did you mean "--domain"?';
+    fail(`Option "--${key}" is not supported for "vibe ${cmdName}".${hint} Run \`vibe help\` for usage.`);
+  }
+}
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
 }
 
 function copyDirRecursive(src, dest, { force = false } = {}) {
+  const destSt = lstatOrNull(dest);
+  if (destSt && destSt.isSymbolicLink()) {
+    if (!force) return;
+    fs.unlinkSync(dest);
+  }
   ensureDir(dest);
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     if (entry.name === '.DS_Store') continue;
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
+    const entrySt = lstatOrNull(destPath);
     if (entry.isDirectory()) {
+      if (entrySt && entrySt.isSymbolicLink()) {
+        if (!force) continue;
+        fs.unlinkSync(destPath);
+      }
       copyDirRecursive(srcPath, destPath, { force });
-    } else if (force || !fs.existsSync(destPath)) {
+    } else if (force || !entrySt) {
+      if (entrySt && entrySt.isSymbolicLink()) {
+        fs.unlinkSync(destPath);
+      }
       fs.copyFileSync(srcPath, destPath);
       const mode = fs.statSync(srcPath).mode;
       fs.chmodSync(destPath, mode);
@@ -175,15 +230,23 @@ function readTemplate(relPath) {
 }
 
 function safeReadText(filePath, maxBytes = 65536) {
+  let fd = null;
   try {
-    if (!fs.existsSync(filePath)) return '';
-    const fd = fs.openSync(filePath, 'r');
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return '';
+    fd = fs.openSync(filePath, 'r');
     const buf = Buffer.alloc(maxBytes);
     const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
-    fs.closeSync(fd);
     return buf.subarray(0, bytesRead).toString('utf8');
   } catch {
     return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
   }
 }
 
@@ -192,7 +255,12 @@ function safeReadText(filePath, maxBytes = 65536) {
 // ---------------------------------------------------------------------------
 
 function yamlEscapeInner(raw) {
-  return String(raw ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return String(raw ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t');
 }
 
 function unquoteScalar(raw) {
@@ -200,7 +268,7 @@ function unquoteScalar(raw) {
   if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
     return s
       .slice(1, -1)
-      .replace(/\\(["\\nt])/g, (_, ch) => (ch === 'n' ? '\n' : ch === 't' ? '\t' : ch));
+      .replace(/\\(["\\nrt])/g, (_, ch) => (ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch));
   }
   if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
     return s.slice(1, -1).replace(/''/g, "'");
@@ -209,6 +277,81 @@ function unquoteScalar(raw) {
   if (s === 'false') return false;
   if (/^-?\d+$/.test(s)) return Number(s);
   return s;
+}
+
+function unquoteKey(raw) {
+  const s = raw.trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    return s
+      .slice(1, -1)
+      .replace(/\\(["\\nrt])/g, (_, ch) => (ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch));
+  }
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function isBalancedFlowArray(raw) {
+  const s = raw.trim();
+  if (!s.startsWith('[') || !s.endsWith(']')) return false;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && inDouble && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle) {
+        if (i + 1 < s.length && s[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        inSingle = false;
+      } else if (i === 0 || /[\s[:,{]/.test(s[i - 1])) inSingle = true;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble) inDouble = false;
+      else if (i === 0 || /[\s[:,{]/.test(s[i - 1])) inDouble = true;
+    } else if (!inSingle && !inDouble) {
+      if (ch === '[') depth++;
+      else if (ch === ']') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) return false;
+        if (depth < 0) return false;
+      }
+    }
+  }
+  return depth === 0 && !inSingle && !inDouble;
+}
+
+function findYamlKeyColon(content) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    if (ch === '\\' && inDouble && i + 1 < content.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle) {
+        if (i + 1 < content.length && content[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        inSingle = false;
+      } else if (i === 0) inSingle = true;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble) inDouble = false;
+      else if (i === 0) inDouble = true;
+    } else if (ch === ':' && !inSingle && !inDouble) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function parseFlowArray(raw) {
@@ -224,8 +367,19 @@ function parseFlowArray(raw) {
       cur += ch + inner[++i];
       continue;
     }
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    if (ch === "'" && !inDouble) {
+      if (inSingle) {
+        if (i + 1 < inner.length && inner[i + 1] === "'") {
+          cur += "''";
+          i++;
+          continue;
+        }
+        inSingle = false;
+      } else if (cur.trim() === '') inSingle = true;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble) inDouble = false;
+      else if (cur.trim() === '') inDouble = true;
+    }
     if (ch === ',' && !inSingle && !inDouble) {
       if (cur.trim()) items.push(unquoteScalar(cur));
       cur = '';
@@ -246,9 +400,18 @@ function stripInlineComment(line) {
       i++;
       continue;
     }
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+    if (ch === "'" && !inDouble) {
+      if (inSingle) {
+        if (i + 1 < line.length && line[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        inSingle = false;
+      } else if (i === 0 || /[\s:,\-[{]/.test(line[i - 1])) inSingle = true;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble) inDouble = false;
+      else if (i === 0 || /[\s:,\-[{]/.test(line[i - 1])) inDouble = true;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
       return line.slice(0, i);
     }
   }
@@ -258,7 +421,14 @@ function stripInlineComment(line) {
 function parseSimpleYaml(text) {
   const root = {};
   const lines = text.split(/\r?\n/);
-  const stack = [{ indent: -1, container: root, parentKey: null }];
+  const stack = [{ indent: -1, container: root, parentKey: null, implicitEmpty: false, populated: true }];
+
+  const popFrame = () => {
+    const frame = stack.pop();
+    if (frame && frame.implicitEmpty && !frame.populated && stack.length > 0 && frame.parentKey !== null) {
+      stack[stack.length - 1].container[frame.parentKey] = '';
+    }
+  };
 
   for (const rawLine of lines) {
     const cleaned = stripInlineComment(rawLine).replace(/\s+$/, '');
@@ -271,7 +441,7 @@ function parseSimpleYaml(text) {
       stack.length > 1 &&
       (isSeqItem ? indent < stack[stack.length - 1].indent : indent <= stack[stack.length - 1].indent)
     ) {
-      stack.pop();
+      popFrame();
     }
     const top = stack[stack.length - 1];
 
@@ -282,29 +452,35 @@ function parseSimpleYaml(text) {
           const grand = stack[stack.length - 2].container;
           grand[top.parentKey] = [val];
           top.container = grand[top.parentKey];
+          top.populated = true;
         }
       } else {
         top.container.push(val);
+        top.populated = true;
       }
       continue;
     }
 
-    const colonIdx = content.indexOf(':');
+    const colonIdx = findYamlKeyColon(content);
     if (colonIdx === -1) continue;
-    const key = content.slice(0, colonIdx).trim();
+    const key = unquoteKey(content.slice(0, colonIdx));
     const rest = content.slice(colonIdx + 1).trim();
+    top.populated = true;
 
     if (rest === '') {
       const child = {};
       top.container[key] = child;
-      stack.push({ indent, container: child, parentKey: key });
+      stack.push({ indent, container: child, parentKey: key, implicitEmpty: true, populated: false });
     } else if (rest === '{}') {
       top.container[key] = {};
-    } else if (rest.startsWith('[') && rest.endsWith(']')) {
+    } else if (isBalancedFlowArray(rest)) {
       top.container[key] = parseFlowArray(rest);
     } else {
       top.container[key] = unquoteScalar(rest);
     }
+  }
+  while (stack.length > 1) {
+    popFrame();
   }
   return root;
 }
@@ -513,7 +689,7 @@ function tryLocateWorkspace(flags = {}) {
     const ws = path.resolve(flags.workspace);
     const cfgPath = path.join(ws, 'config.yaml');
     if (!fs.existsSync(cfgPath)) return null;
-    const projectRoot = ws.endsWith(path.join('.vibe', 'workspace'))
+    const projectRoot = ws.endsWith(path.sep + path.join('.vibe', 'workspace'))
       ? path.resolve(ws, '..', '..')
       : path.resolve(ws, '..');
     return loadWorkspace(projectRoot, ws);
@@ -549,14 +725,22 @@ function locateWorkspace(flags = {}) {
   );
 }
 
+function asSafeString(val, fallback = '') {
+  if (typeof val === 'string') return val.trim() || fallback;
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  return fallback;
+}
+
 function loadWorkspace(projectRoot, workspaceDir) {
   const cfgPath = path.join(workspaceDir, 'config.yaml');
   const config = parseSimpleYaml(fs.readFileSync(cfgPath, 'utf8'));
+  config.root_agents_path = asSafeString(config.root_agents_path, 'AGENTS.md');
+  config.project_name = asSafeString(config.project_name, '');
   const domains = {};
   const rawDomains =
     config.domains && typeof config.domains === 'object' && !Array.isArray(config.domains) ? config.domains : {};
   for (const [alias, meta] of Object.entries(rawDomains)) {
-    if (!meta || typeof meta !== 'object') continue;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) continue;
     const domainDir = path.join(workspaceDir, 'domains', alias);
     const domainYamlPath = path.join(domainDir, 'domain.yaml');
     const domainMeta = fs.existsSync(domainYamlPath)
@@ -564,8 +748,8 @@ function loadWorkspace(projectRoot, workspaceDir) {
       : {};
     domains[alias] = {
       alias,
-      pack: meta.pack || domainMeta.id || 'generic',
-      path: meta.path || alias,
+      pack: asSafeString(meta.pack, asSafeString(domainMeta.id, 'generic')),
+      path: asSafeString(meta.path, alias),
       domainDir,
       rulesPath: path.join(domainDir, 'rules.md'),
       patternsPath: path.join(domainDir, 'patterns.md'),
@@ -709,31 +893,44 @@ function parseDomainsSpec(specStr, packs) {
   if (!specStr) {
     return [{ alias: 'app', pack: 'generic', relPath: '.' }];
   }
-  return specStr
+  const rawItems = String(specStr)
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean)
-    .map((item) => {
-      const parts = item.split(':').map((p) => p.trim());
-      let alias, pack, relPath;
-      if (parts.length === 1) {
-        pack = parts[0];
-        alias = pack.replace(/^(backend|web|mobile)-/, '');
-        relPath = alias;
-      } else if (parts.length === 2) {
-        [alias, pack] = parts;
-        relPath = alias;
-      } else {
-        [alias, pack, relPath] = parts;
-      }
-      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(alias)) {
-        fail(`Invalid domain alias "${alias}". Use letters, digits, '-' or '_' only.`);
-      }
-      if (!packs[pack]) {
-        fail(`Unknown domain pack "${pack}". Available: ${Object.keys(packs).join(', ')}`);
-      }
-      return { alias, pack, relPath };
-    });
+    .filter(Boolean);
+  if (rawItems.length === 0) {
+    fail('Option "--domains" must specify at least one domain (e.g. backend:backend-node:server).');
+  }
+  const seenAliases = new Set();
+  return rawItems.map((item) => {
+    const parts = item.split(':').map((p) => p.trim());
+    let alias, pack, relPath;
+    if (parts.length === 1) {
+      pack = parts[0];
+      alias = pack.replace(/^(backend|web|mobile)-/, '');
+      relPath = alias;
+    } else if (parts.length === 2) {
+      [alias, pack] = parts;
+      relPath = alias;
+    } else {
+      alias = parts[0];
+      pack = parts[1];
+      relPath = parts.slice(2).join(':').trim();
+    }
+    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(alias)) {
+      fail(`Invalid domain alias "${alias}". Use letters, digits, '-' or '_' only.`);
+    }
+    if (seenAliases.has(alias)) {
+      fail(`Duplicate domain alias "${alias}" in --domains.`);
+    }
+    seenAliases.add(alias);
+    if (!packs[pack]) {
+      fail(`Unknown domain pack "${pack}". Available: ${Object.keys(packs).join(', ')}`);
+    }
+    if (!relPath) {
+      fail(`Empty relative path for domain "${alias}" in --domains (omit trailing ":" or provide a path).`);
+    }
+    return { alias, pack, relPath };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -830,8 +1027,57 @@ function parseChangeMetadata(changeDir) {
   };
 }
 
+function stripOuterAnnotations(line) {
+  let out = '';
+  let inBacktick = false;
+  let parenDepth = 0;
+  let cnParenDepth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '`') {
+      if (parenDepth === 0 && cnParenDepth === 0) {
+        inBacktick = !inBacktick;
+        out += ch;
+      }
+      continue;
+    }
+    if (inBacktick) {
+      out += ch;
+      continue;
+    }
+    if (ch === '（') {
+      cnParenDepth++;
+      continue;
+    }
+    if (ch === '）' && cnParenDepth > 0) {
+      cnParenDepth--;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--;
+      continue;
+    }
+    if (parenDepth > 0 || cnParenDepth > 0) continue;
+    if (
+      (line.startsWith(' — ', i) ||
+        line.startsWith(' -- ', i) ||
+        line.startsWith(' —— ', i) ||
+        line.startsWith(' - ', i)) &&
+      out.includes('`')
+    ) {
+      break;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function extractMarkdownSectionBullets(mdText, headingRegex) {
-  const lines = mdText.split(/\r?\n/);
+  const lines = mdText.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
   let inside = false;
   const items = [];
   for (const line of lines) {
@@ -841,10 +1087,9 @@ function extractMarkdownSectionBullets(mdText, headingRegex) {
       continue;
     }
     if (!inside) continue;
-    if (!/^\s*-\s+/.test(line)) continue;
-    if (/^\s*-\s*<!--/.test(line)) continue;
-    const strippedComments = line.replace(/<!--[\s\S]*?-->/g, '');
-    const backtickMatches = Array.from(strippedComments.matchAll(/`([^`\n]+)`/g));
+    if (!/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) continue;
+    const cleaned = stripOuterAnnotations(line);
+    const backtickMatches = Array.from(cleaned.matchAll(/`([^`\n]+)`/g));
     if (backtickMatches.length > 0) {
       for (const m of backtickMatches) {
         const val = m[1].trim();
@@ -852,10 +1097,10 @@ function extractMarkdownSectionBullets(mdText, headingRegex) {
       }
       continue;
     }
-    const plainMatch = strippedComments.match(/^\s*-\s+([^\s<#（(]+)/);
+    const plainMatch = cleaned.match(/^\s*(?:[-*+]|\d+\.)\s+([^\s<#（(]+)/);
     if (plainMatch) {
       const val = plainMatch[1].trim();
-      if (val && !val.startsWith('<!--')) items.push(val);
+      if (val) items.push(val);
     }
   }
   return items;
@@ -868,13 +1113,21 @@ function countTasks(tasksText) {
 }
 
 function matchesPattern(filePath, pattern) {
-  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const normFile = filePath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
   const rawPat = pattern.replace(/\\/g, '/').trim();
   if (!rawPat) return false;
-  if (rawPat === '.' || rawPat === './' || rawPat === '*' || rawPat === '**') return true;
+  const isOutside = normFile === '..' || normFile.startsWith('../');
+  const patNoDotSlash = rawPat.replace(/^(?:\.\/)+/, '');
+  if (isOutside && !patNoDotSlash.startsWith('../')) return false;
+  if (rawPat === '.' || rawPat === './' || rawPat === '/' || rawPat === '*' || rawPat === '**') return true;
 
-  const cleanPat = rawPat.replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!cleanPat) return true;
+  const isDirPat = rawPat.endsWith('/');
+  const cleanPat = rawPat
+    .replace(/^(?:\.\/|\/)+/, '')
+    .replace(/\/+$/, '')
+    .replace(/(?:\/\*\*){2,}/g, '/**')
+    .replace(/^\*\*\/(?:\*\*\/)+/g, '**/');
+  if (!cleanPat || cleanPat === '**') return true;
 
   if (cleanPat.includes('*') || cleanPat.includes('?')) {
     const escaped = cleanPat
@@ -887,7 +1140,9 @@ function matchesPattern(filePath, pattern) {
       .replace(/<<SLASH_GLOBSTAR>>/g, '(?:/|/.+/)')
       .replace(/<<LEAD_GLOBSTAR>>/g, '(?:.*/)?')
       .replace(/<<GLOBSTAR>>/g, '.*');
-    return new RegExp(`^${escaped}$`).test(normFile) || new RegExp(`^${escaped}/`).test(normFile);
+    if (new RegExp(`^${escaped}$`).test(normFile)) return true;
+    if (isDirPat) return new RegExp(`^${escaped}/`).test(normFile);
+    return false;
   }
   return normFile === cleanPat || normFile.startsWith(`${cleanPat}/`);
 }
@@ -902,11 +1157,8 @@ function matchesHighRiskPattern(filePath, pattern) {
 
 const GIT_MAX_BUFFER = 50 * 1024 * 1024;
 
-function collectGitModifiedFiles(ws, baseRef = null) {
-  const files = new Set();
-  let gitRepoCount = 0;
-  let baseRefResolvedCount = 0;
-  const baseRefFailedRepos = [];
+function discoverWorkspaceGitRepos(ws) {
+  const repos = [];
   const childRepoRelPaths = new Set();
 
   const rootTop = resolveGitTopLevel(ws.projectRoot);
@@ -924,33 +1176,62 @@ function collectGitModifiedFiles(ws, baseRef = null) {
     }
   }
 
-  function readGitStatus(repoDir, prefix, { skipChildGitlinks = false } = {}) {
-    let repoTop;
-    try {
-      repoTop = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-        cwd: repoDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trim();
-    } catch {
-      return;
+  if (rootTop) {
+    repos.push({ repoDir: ws.projectRoot, repoTop: rootTop, prefix: '', skipChildGitlinks: true });
+  }
+  for (const dom of Object.values(ws.domains)) {
+    if (dom.path === '.' || dom.path === '') continue;
+    const domAbs = path.resolve(ws.projectRoot, dom.path);
+    if (domAbs === ws.projectRoot || !fs.existsSync(domAbs)) continue;
+    const domTop = resolveGitTopLevel(domAbs);
+    if (!domTop) continue;
+    const realDomTop = fs.realpathSync(domTop);
+    const realDomAbs = fs.realpathSync(domAbs);
+    const isSiblingOutsideRoot =
+      realDomTop === realRootTop && !realDomAbs.startsWith(realProjectRoot + path.sep);
+    if (domTop !== rootTop || isSiblingOutsideRoot) {
+      repos.push({ repoDir: domAbs, repoTop: domTop, prefix: dom.path, skipChildGitlinks: false });
     }
-    gitRepoCount++;
+  }
+  return { repos, childRepoRelPaths };
+}
+
+function mapRepoRelToWorkspaceRel(raw, realTop, realDir, prefix, skipChildGitlinks, childRepoRelPaths) {
+  if (!raw) return null;
+  const subPrefix = path.relative(realTop, realDir).replace(/\\/g, '/');
+  let relInDir = raw;
+  if (subPrefix && subPrefix !== '.' && !subPrefix.startsWith('..')) {
+    if (raw !== subPrefix && !raw.startsWith(`${subPrefix}/`)) return null;
+    relInDir = raw === subPrefix ? '' : raw.slice(subPrefix.length + 1);
+  }
+  if (!relInDir) return null;
+  if (skipChildGitlinks && childRepoRelPaths.has(relInDir.replace(/\/+$/, ''))) return null;
+  return prefix ? path.posix.join(prefix.replace(/\\/g, '/'), relInDir) : relInDir;
+}
+
+function collectGitModifiedFiles(ws, baseRef = null) {
+  if (baseRef !== null) {
+    const cleanRef = String(baseRef);
+    if (/^-/.test(cleanRef) || /[\s\0]/.test(cleanRef)) {
+      fail(`Invalid --base ref "${cleanRef}": must be a Git revision, not an option or whitespace.`);
+    }
+  }
+
+  const { repos, childRepoRelPaths } = discoverWorkspaceGitRepos(ws);
+  if (repos.length === 0) {
+    fail('No Git repository found in workspace or configured domains; cannot run diff-check.');
+  }
+
+  const files = new Set();
+  let baseRefResolvedCount = 0;
+  const baseRefFailedRepos = [];
+
+  for (const { repoDir, repoTop, prefix, skipChildGitlinks } of repos) {
     const realTop = fs.realpathSync(repoTop);
     const realDir = fs.realpathSync(repoDir);
-    const subPrefix = path.relative(realTop, realDir).replace(/\\/g, '/');
-
     const addRel = (raw) => {
-      if (!raw) return;
-      let relInDir = raw;
-      if (subPrefix && subPrefix !== '.' && !subPrefix.startsWith('..')) {
-        if (raw !== subPrefix && !raw.startsWith(`${subPrefix}/`)) return;
-        relInDir = raw === subPrefix ? '' : raw.slice(subPrefix.length + 1);
-      }
-      if (!relInDir) return;
-      if (skipChildGitlinks && childRepoRelPaths.has(relInDir.replace(/\/+$/, ''))) return;
-      const fullRel = prefix ? path.posix.join(prefix.replace(/\\/g, '/'), relInDir) : relInDir;
-      files.add(fullRel);
+      const fullRel = mapRepoRelToWorkspaceRel(raw, realTop, realDir, prefix, skipChildGitlinks, childRepoRelPaths);
+      if (fullRel) files.add(fullRel);
     };
 
     try {
@@ -977,12 +1258,21 @@ function collectGitModifiedFiles(ws, baseRef = null) {
     }
     if (baseRef) {
       try {
-        const diffOut = execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', `${baseRef}...HEAD`], {
+        execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`], {
           cwd: repoTop,
           encoding: 'utf8',
-          maxBuffer: GIT_MAX_BUFFER,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
+        const diffOut = execFileSync(
+          'git',
+          ['diff', '--no-renames', '--name-only', '-z', '--end-of-options', `${baseRef}...HEAD`, '--'],
+          {
+            cwd: repoTop,
+            encoding: 'utf8',
+            maxBuffer: GIT_MAX_BUFFER,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }
+        );
         baseRefResolvedCount++;
         for (const p of diffOut.split('\0')) {
           if (p) addRel(p);
@@ -993,23 +1283,7 @@ function collectGitModifiedFiles(ws, baseRef = null) {
     }
   }
 
-  readGitStatus(ws.projectRoot, '', { skipChildGitlinks: true });
-  for (const dom of Object.values(ws.domains)) {
-    if (dom.path === '.' || dom.path === '') continue;
-    const domAbs = path.resolve(ws.projectRoot, dom.path);
-    if (domAbs === ws.projectRoot || !fs.existsSync(domAbs)) continue;
-    const domTop = resolveGitTopLevel(domAbs);
-    if (!domTop) continue;
-    const realDomTop = fs.realpathSync(domTop);
-    const realDomAbs = fs.realpathSync(domAbs);
-    const isSiblingOutsideRoot =
-      realDomTop === realRootTop && !realDomAbs.startsWith(realProjectRoot + path.sep);
-    if (domTop !== rootTop || isSiblingOutsideRoot) {
-      readGitStatus(domAbs, dom.path);
-    }
-  }
-
-  if (baseRef && gitRepoCount > 0 && baseRefResolvedCount === 0) {
+  if (baseRef && baseRefResolvedCount === 0) {
     fail(`Invalid --base ref "${baseRef}": could not resolve "${baseRef}...HEAD" in any repository.`);
   }
   if (baseRef && baseRefFailedRepos.length > 0 && baseRefResolvedCount > 0) {
@@ -1019,6 +1293,35 @@ function collectGitModifiedFiles(ws, baseRef = null) {
   }
 
   return Array.from(files).sort();
+}
+
+function collectStagedSecretHits(ws) {
+  const { repos, childRepoRelPaths } = discoverWorkspaceGitRepos(ws);
+  const hits = [];
+  for (const { repoDir, repoTop, prefix, skipChildGitlinks } of repos) {
+    const realTop = fs.realpathSync(repoTop);
+    const realDir = fs.realpathSync(repoDir);
+    let staged = [];
+    try {
+      const out = execFileSync('git', ['diff', '--cached', '-z', '--name-only', '--diff-filter=ACMRT'], {
+        cwd: repoTop,
+        encoding: 'utf8',
+        maxBuffer: GIT_MAX_BUFFER,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      staged = out.split('\0').filter(Boolean);
+    } catch {
+      continue;
+    }
+    for (const raw of staged) {
+      const fullRel = mapRepoRelToWorkspaceRel(raw, realTop, realDir, prefix, skipChildGitlinks, childRepoRelPaths);
+      if (!fullRel || fullRel.startsWith('.vibe/')) continue;
+      for (const s of scanStagedBlobForSecrets(repoTop, raw)) {
+        hits.push({ file: fullRel, line: s.line, label: s.label });
+      }
+    }
+  }
+  return hits;
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,14 +1448,44 @@ function cmdInit(positional, flags) {
   const force = Boolean(flags.force);
   const projectName = flags.name || path.basename(targetDir);
 
-  if (!fs.existsSync(targetDir)) {
-    ensureDir(targetDir);
+  const targetSt = lstatOrNull(targetDir);
+  if (targetSt) {
+    if (targetSt.isSymbolicLink() && !fs.existsSync(targetDir)) {
+      fail(`Init target is a broken symlink: ${targetDir}`);
+    }
+    if (!fs.statSync(targetDir).isDirectory()) {
+      fail(`Init target exists and is not a directory: ${targetDir}`);
+    }
+  }
+
+  const toolsOpt = String(flags.tools ?? (mode === 'root' ? 'all' : 'none')).trim();
+  const VALID_INDIVIDUAL_TOOLS = new Set(['claude', 'cursor', 'copilot']);
+  let toolSet;
+  if (toolsOpt === 'all') {
+    toolSet = new Set(['claude', 'cursor', 'copilot']);
+  } else if (toolsOpt === 'none') {
+    toolSet = new Set();
+  } else {
+    const rawTools = toolsOpt.split(',').map((s) => s.trim()).filter(Boolean);
+    if (rawTools.length === 0) {
+      fail('Invalid --tools option. Use "all", "none", or a comma list of: claude, cursor, copilot.');
+    }
+    for (const t of rawTools) {
+      if (!VALID_INDIVIDUAL_TOOLS.has(t)) {
+        fail(`Invalid --tools token "${t}". Allowed: all, none, or comma-separated claude, cursor, copilot.`);
+      }
+    }
+    toolSet = new Set(rawTools);
   }
 
   let domainSpecs;
   if (flags.domains) {
     domainSpecs = parseDomainsSpec(flags.domains, packs);
-  } else if (flags.auto || !flags.domains) {
+  }
+  if (!targetSt) {
+    ensureDir(targetDir);
+  }
+  if (!domainSpecs) {
     domainSpecs = autoDetectDomains(targetDir);
   }
 
@@ -1228,15 +1561,7 @@ function cmdInit(positional, flags) {
     }
   }
 
-  // Generate 5-line multi-tool pointers
-  const toolsOpt = flags.tools ?? (mode === 'root' ? 'all' : 'none');
-  const toolSet =
-    toolsOpt === 'all'
-      ? new Set(['claude', 'cursor', 'copilot'])
-      : toolsOpt === 'none'
-        ? new Set()
-        : new Set(String(toolsOpt).split(',').map((s) => s.trim()));
-
+  // Generate 5-line multi-tool pointers (toolSet pre-validated above)
   const pointerVars = { AGENTS_PATH: rootAgentsRel };
   if (toolSet.has('claude')) {
     writeTextFile(
@@ -1262,8 +1587,11 @@ function cmdInit(positional, flags) {
 
   // Zero-trace git exclude for isolated mode
   let gitExcludeApplied = false;
-  const shouldExclude =
-    flags['git-exclude'] || (mode === 'isolated' && !flags['no-git-exclude']);
+  const shouldExclude = flags['no-git-exclude']
+    ? false
+    : flags['git-exclude'] !== undefined
+      ? Boolean(flags['git-exclude'])
+      : mode === 'isolated';
   if (shouldExclude) {
     gitExcludeApplied = ensureGitExclude(targetDir, '.vibe/');
   }
@@ -1289,6 +1617,21 @@ function cmdSyncPacks(flags) {
   const ws = locateWorkspace(flags);
   const packs = getAvailablePacks();
   const force = Boolean(flags.force);
+
+  // Pre-validate --router markers BEFORE mutating any workspace files
+  const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
+  const rootAgentsPath = path.resolve(ws.projectRoot, rootAgentsRel);
+  const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
+  const existingRouterText = fs.existsSync(rootAgentsPath) ? fs.readFileSync(rootAgentsPath, 'utf8') : '';
+  const currentVerMatch = existingRouterText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
+  const currentVer = currentVerMatch ? currentVerMatch[1] : null;
+  const markerInfo = inspectCustomRedlineMarkers(existingRouterText);
+
+  if (flags.router && existingRouterText.trim().length > 0 && !markerInfo.valid && !force) {
+    fail(
+      `Refusing to overwrite ${rootAgentsRel} (missing or malformed custom-redlines markers). Review it first or re-run with \`vibe sync-packs --router --force\` (a .bak backup will be saved).`
+    );
+  }
 
   // Ensure adr/_template.md exists in upgraded workspaces
   writeTextFile(path.join(ws.workspaceDir, 'adr', '_template.md'), readTemplate('adr-template.md'), { force: false });
@@ -1351,22 +1694,9 @@ function cmdSyncPacks(flags) {
     console.log(`  ${c('dim', '[KEPT]')}    ${dom.alias}: rules.md & domain.yaml preserved (project customizations untouched)`);
   }
 
-  // Optional root router refresh (--router) preserving custom redlines & protecting missing/malformed markers
-  const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
-  const rootAgentsPath = path.resolve(ws.projectRoot, rootAgentsRel);
-  const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
-  const existingRouterText = fs.existsSync(rootAgentsPath) ? fs.readFileSync(rootAgentsPath, 'utf8') : '';
-  const currentVerMatch = existingRouterText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
-  const currentVer = currentVerMatch ? currentVerMatch[1] : null;
-  const markerInfo = inspectCustomRedlineMarkers(existingRouterText);
-
+  // Optional root router refresh (--router) preserving custom redlines (already pre-validated above)
   if (flags.router) {
     if (existingRouterText.trim().length > 0 && !markerInfo.valid) {
-      if (!force) {
-        fail(
-          `Refusing to overwrite ${rootAgentsRel} (missing or malformed custom-redlines markers). Review it first or re-run with \`vibe sync-packs --router --force\` (a .bak backup will be saved).`
-        );
-      }
       const bakPath = `${rootAgentsPath}.bak`;
       fs.writeFileSync(bakPath, existingRouterText, 'utf8');
       console.log(`  ${c('yellow', '[BACKUP]')}  Saved previous ${rootAgentsRel} to ${path.relative(ws.projectRoot, bakPath)}`);
@@ -1894,9 +2224,17 @@ function cmdContext(positional, flags) {
 
 const SECRET_RULES = [
   { label: 'API Key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{20,}\b/g },
-  { label: 'AWS Access Key (AKIA...)', regex: /\bAKIA[0-9A-Z]{16}\b/g },
-  { label: 'GitHub Token (ghp_/gho_/...)', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g },
-  { label: 'Private Key Header', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g },
+  { label: 'Stripe Live Key (sk_live_/rk_live_)', regex: /\b[sr]k_live_[A-Za-z0-9]{20,}\b/g },
+  { label: 'AWS Access Key (AKIA/ASIA...)', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
+  { label: 'Alibaba Cloud AccessKey (LTAI...)', regex: /\bLTAI[A-Za-z0-9]{16,24}\b/g },
+  { label: 'GitHub Token (ghp_/github_pat_...)', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b/g },
+  { label: 'Google API Key (AIza...)', regex: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+  { label: 'Private Key Header', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----/g },
+  {
+    label: 'Database URI with Password',
+    regex:
+      /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^\/\s:@]{0,64}:([^\/\s@]{6,128})@(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|example\.com\b)[A-Za-z0-9.-]+/gi,
+  },
 ];
 
 const LINTER_CONFIG_BASENAMES = [
@@ -1925,7 +2263,15 @@ function scanBufferForSecrets(buf) {
     for (const rule of SECRET_RULES) {
       for (const m of line.matchAll(rule.regex)) {
         const token = m[0];
-        if (/example|placeholder|dummy|your[_-]?key|xxxx/i.test(token)) continue;
+        const capturedSecret = m[1];
+        if (/example|placeholder|dummy|your[_-]?key|your[_-]?pass|changeme|xxxx/i.test(token)) continue;
+        if (
+          capturedSecret &&
+          /^(?:\$\{[^}]+\}|\$[A-Z][A-Z0-9_]*|<[^>]+>|\{\{[^}]+\}\}|%\([^)]+\)[sd])$/.test(capturedSecret)
+        ) {
+          continue;
+        }
+        if (rule.label.startsWith('API Key') && /^sk-[a-z]+(?:-[a-z]+)+$/.test(token)) continue;
         hits.push({ line: i + 1, label: rule.label });
       }
     }
@@ -1946,7 +2292,7 @@ function scanFileForSecrets(absPath) {
 
 function scanStagedBlobForSecrets(repoTop, relFile) {
   try {
-    const buf = execFileSync('git', ['cat-file', 'blob', `:${relFile}`], {
+    const buf = execFileSync('git', ['cat-file', 'blob', `:0:${relFile}`], {
       cwd: repoTop,
       maxBuffer: 2 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1960,7 +2306,7 @@ function scanStagedBlobForSecrets(repoTop, relFile) {
 function isManagedControlFile(ws, relFile) {
   const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
   const rootAgentsRel = (ws.config.root_agents_path || 'AGENTS.md').replace(/\\/g, '/');
-  if (relFile.startsWith(`${wsRel}/`) || relFile.startsWith('.vibe/') || relFile === '.gitignore') return true;
+  if (relFile.startsWith(`${wsRel}/`) || relFile.startsWith('.vibe/')) return true;
   if (relFile === rootAgentsRel) return true;
   if (
     relFile === 'CLAUDE.md' ||
@@ -2008,12 +2354,24 @@ function cmdDiffCheck(positional, flags) {
   const linterTamperHits = [];
   const okFiles = [];
 
-  // Secret-scan ALL modified tracked/untracked files including openspec/ docs (prevents leaking secrets in RCA/specs)
+  // Secret-scan ALL modified tracked/untracked files AND staged index blobs (prevents partial-staging bypass)
+  const seenSecretKeys = new Set();
   for (const file of allModified) {
     if (file.startsWith('.vibe/')) continue;
     const absPath = path.resolve(ws.projectRoot, file);
     for (const s of scanFileForSecrets(absPath)) {
-      secretHits.push({ file, line: s.line, label: s.label });
+      const key = `${file}:${s.line}:${s.label}`;
+      if (!seenSecretKeys.has(key)) {
+        seenSecretKeys.add(key);
+        secretHits.push({ file, line: s.line, label: s.label });
+      }
+    }
+  }
+  for (const s of collectStagedSecretHits(ws)) {
+    const key = `${s.file}:${s.line}:${s.label}`;
+    if (!seenSecretKeys.has(key)) {
+      seenSecretKeys.add(key);
+      secretHits.push({ file: s.file, line: s.line, label: `${s.label} [staged]` });
     }
   }
 
@@ -2090,23 +2448,30 @@ function cmdVerify(positional, flags) {
   const ws = locateWorkspace(flags);
   const { id, dir } = resolveChangeDir(ws, positional[0]);
   const { domains } = parseChangeMetadata(dir);
-  const targetDomains = flags.domain
+  const rawTargetDomains = flags.domain
     ? String(flags.domain)
         .split(',')
         .map((s) => s.trim())
+        .filter(Boolean)
     : domains;
+  if (flags.domain && rawTargetDomains.length === 0) {
+    fail('Option "--domain" must specify at least one domain.');
+  }
+  const targetDomains = Array.from(new Set(rawTargetDomains));
+  for (const d of targetDomains) {
+    if (!ws.domains[d]) {
+      fail(`Unknown domain "${d}". Available: ${Object.keys(ws.domains).join(', ') || '(none)'}`);
+    }
+  }
   const shouldRun = Boolean(flags.run);
 
   console.log(c('bold', `Verification Plan — ${id} (${shouldRun ? 'EXECUTION MODE' : 'DRY PLAN'})\n`));
   let failed = 0;
+  let executedCount = 0;
   const summaryLines = [];
 
   for (const d of targetDomains) {
     const dom = ws.domains[d];
-    if (!dom) {
-      console.log(c('yellow', `  Skipping unknown domain "${d}"`));
-      continue;
-    }
     const cmds = Array.isArray(dom.meta.verify_commands) ? dom.meta.verify_commands : [];
     const cwd = path.resolve(ws.projectRoot, dom.path);
     console.log(`${c('cyan', `[${d}]`)} dir: ${dom.path}  |  checklist: ${path.relative(ws.projectRoot, dom.verifyChecklistPath)}`);
@@ -2116,6 +2481,7 @@ function cmdVerify(positional, flags) {
         console.log(`  $ (cd ${dom.path} && ${cmd})`);
         continue;
       }
+      executedCount++;
       if (!fs.existsSync(cwd)) {
         failed++;
         console.log(`    ${c('red', `[FAIL] directory not found: ${cwd}`)}`);
@@ -2142,6 +2508,9 @@ function cmdVerify(positional, flags) {
   if (shouldRun) {
     console.log(`\n${c('bold', 'Markdown Evidence Snippet (可粘贴进 verify.md):')}`);
     summaryLines.forEach((l) => console.log(l));
+    if (executedCount === 0) {
+      fail('No verification commands were executed for the selected domain(s). Check verify_commands in domain.yaml.');
+    }
     if (failed > 0) process.exit(1);
   } else {
     console.log(`\nTip: add ${c('cyan', '--run')} to execute these commands automatically.`);
@@ -2375,14 +2744,37 @@ function cmdHook(positional, flags) {
         `Custom Git core.hooksPath detected (${hookInfo.hooksDir}). Refusing to write into tracked/managed hooks directory without --force.`
       );
     }
-    if (fs.existsSync(hookPath)) {
-      const existing = fs.readFileSync(hookPath, 'utf8');
-      if (!existing.includes(HOOK_MARKER) && !flags.force) {
-        fail(`Existing custom pre-commit hook detected at ${hookPath}. Refusing to overwrite without --force.`);
+    const strictArg = strict ? ' --strict' : '';
+    let wsArg = '';
+    const locatedWs = flags.workspace ? locateWorkspace(flags) : tryLocateWorkspace(flags);
+    if (locatedWs) {
+      const realRepoTop = fs.realpathSync(hookInfo.repoTop);
+      const realWsRoot = fs.realpathSync(locatedWs.projectRoot);
+      if (realWsRoot !== realRepoTop || Boolean(flags.workspace)) {
+        const realWsDir = fs.realpathSync(locatedWs.workspaceDir);
+        const relWs = path.relative(realRepoTop, realWsDir).replace(/\\/g, '/');
+        const wsTarget = relWs && !relWs.startsWith('..') ? relWs : realWsDir;
+        wsArg = ` --workspace ${shellSingleQuote(wsTarget)}`;
+      }
+    }
+    const existingSt = lstatOrNull(hookPath);
+    if (existingSt) {
+      if (existingSt.isDirectory()) {
+        fail(`Hook path exists and is a directory: ${hookPath}`);
+      }
+      if (existingSt.isSymbolicLink()) {
+        if (!flags.force) {
+          fail(`Existing symlink pre-commit hook detected at ${hookPath}. Refusing to overwrite without --force.`);
+        }
+        fs.unlinkSync(hookPath);
+      } else {
+        const existing = fs.readFileSync(hookPath, 'utf8');
+        if (!existing.includes(HOOK_MARKER) && !flags.force) {
+          fail(`Existing custom pre-commit hook detected at ${hookPath}. Refusing to overwrite without --force.`);
+        }
       }
     }
     ensureDir(path.dirname(hookPath));
-    const strictArg = strict ? ' --strict' : '';
     const nodeQ = shellSingleQuote(process.execPath);
     const binQ = shellSingleQuote(__filename);
     const missingExit = strict ? 'exit 1' : 'exit 0';
@@ -2390,9 +2782,9 @@ function cmdHook(positional, flags) {
       '#!/usr/bin/env sh',
       HOOK_MARKER,
       `if [ -x ${nodeQ} ] && [ -f ${binQ} ]; then`,
-      `  ${nodeQ} ${binQ} hook run-pre-commit${strictArg}`,
+      `  ${nodeQ} ${binQ} hook run-pre-commit${strictArg}${wsArg}`,
       'elif command -v vibe >/dev/null 2>&1; then',
-      `  vibe hook run-pre-commit${strictArg}`,
+      `  vibe hook run-pre-commit${strictArg}${wsArg}`,
       'else',
       '  echo "[vibe pre-commit] WARN: vibe CLI/node not found; guardrail skipped." >&2',
       `  ${missingExit}`,
@@ -2407,9 +2799,13 @@ function cmdHook(positional, flags) {
   }
 
   if (action === 'uninstall') {
-    if (!fs.existsSync(hookPath)) {
+    const existingSt = lstatOrNull(hookPath);
+    if (!existingSt) {
       console.log(c('dim', `No pre-commit hook found at ${hookPath}.`));
       return;
+    }
+    if (existingSt.isDirectory() || existingSt.isSymbolicLink()) {
+      fail(`Refusing to remove unmanaged directory or symlink hook at ${hookPath}.`);
     }
     const existing = fs.readFileSync(hookPath, 'utf8');
     if (!existing.includes(HOOK_MARKER)) {
@@ -2421,9 +2817,19 @@ function cmdHook(positional, flags) {
   }
 
   if (action === 'status') {
-    if (!fs.existsSync(hookPath)) {
+    const existingSt = lstatOrNull(hookPath);
+    if (!existingSt) {
       console.log(`Pre-commit hook: ${c('dim', 'not installed')} (${hookPath})`);
       console.log(`  Run ${c('cyan', 'vibe hook install')} (zero-trace inside .git/hooks/) to enable secret & scope guardrails.`);
+      return;
+    }
+    if (existingSt.isDirectory()) {
+      console.log(`Pre-commit hook: ${c('yellow', 'unmanaged directory present')} — ${hookPath}`);
+      return;
+    }
+    if (existingSt.isSymbolicLink()) {
+      const state = fs.existsSync(hookPath) ? 'unmanaged symlink hook present' : 'broken symlink present';
+      console.log(`Pre-commit hook: ${c('yellow', state)} — ${hookPath}`);
       return;
     }
     const existing = fs.readFileSync(hookPath, 'utf8');
@@ -2444,7 +2850,7 @@ function cmdHook(positional, flags) {
     try {
       const outSecrets = execFileSync(
         'git',
-        ['diff', '--cached', '-z', '--name-only', '--diff-filter=ACMR'],
+        ['diff', '--cached', '-z', '--name-only', '--diff-filter=ACMRT'],
         { cwd: repoTop, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }
       );
       stagedForSecrets = outSecrets.split('\0').filter(Boolean);
@@ -2482,9 +2888,49 @@ function cmdHook(positional, flags) {
       const active = fs.existsSync(changesRoot)
         ? fs.readdirSync(changesRoot, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== 'archive')
         : [];
-      const relPrefix = path.relative(fs.realpathSync(ws.projectRoot), fs.realpathSync(repoTop)).replace(/\\/g, '/');
-      const toWsRel = (f) => (relPrefix && relPrefix !== '.' && !relPrefix.startsWith('..') ? path.posix.join(relPrefix, f) : f);
-      const businessStaged = stagedForScope.map(toWsRel).filter((f) => !isManagedControlFile(ws, f));
+      const realWsRoot = fs.realpathSync(ws.projectRoot);
+      const realRepoTop = fs.realpathSync(repoTop);
+      const relRepoInWs = path.relative(realWsRoot, realRepoTop).replace(/\\/g, '/');
+      const relWsInRepo = path.relative(realRepoTop, realWsRoot).replace(/\\/g, '/');
+      const siblingDomainsInSameRepo = [];
+      if (relWsInRepo && relWsInRepo !== '.' && !relWsInRepo.startsWith('..')) {
+        for (const dom of Object.values(ws.domains)) {
+          if (dom.path === '.' || dom.path === '') continue;
+          const domAbs = path.resolve(ws.projectRoot, dom.path);
+          if (!fs.existsSync(domAbs)) continue;
+          const realDomAbs = fs.realpathSync(domAbs);
+          if (realDomAbs === realWsRoot || realDomAbs.startsWith(realWsRoot + path.sep)) continue;
+          const relDomInRepo = path.relative(realRepoTop, realDomAbs).replace(/\\/g, '/');
+          if (relDomInRepo && relDomInRepo !== '.' && !relDomInRepo.startsWith('..')) {
+            siblingDomainsInSameRepo.push({
+              relDomInRepo: relDomInRepo.replace(/\/+$/, ''),
+              domPrefix: dom.path.replace(/\\/g, '/').replace(/\/+$/, ''),
+            });
+          }
+        }
+      }
+      const toWsRel = (f) => {
+        if (!relRepoInWs || relRepoInWs === '.') return f;
+        if (!relRepoInWs.startsWith('..')) {
+          return path.posix.join(relRepoInWs, f);
+        }
+        if (relWsInRepo && relWsInRepo !== '.' && !relWsInRepo.startsWith('..')) {
+          if (f === relWsInRepo) return null;
+          if (f.startsWith(`${relWsInRepo}/`)) {
+            return f.slice(relWsInRepo.length + 1);
+          }
+          for (const sib of siblingDomainsInSameRepo) {
+            if (f === sib.relDomInRepo) return sib.domPrefix;
+            if (f.startsWith(`${sib.relDomInRepo}/`)) {
+              return path.posix.join(sib.domPrefix, f.slice(sib.relDomInRepo.length + 1));
+            }
+          }
+          return null; // Unrelated file outside this subdirectory workspace in the parent monorepo
+        }
+        // Separate sibling Git repo outside ws.projectRoot (e.g. ../api)
+        return path.posix.join(relRepoInWs, f);
+      };
+      const businessStaged = stagedForScope.map(toWsRel).filter((f) => f && !isManagedControlFile(ws, f));
 
       if (active.length > 1) {
         console.warn(
@@ -2586,6 +3032,10 @@ function cmdExport(positional, flags) {
   if (realDest === KIT_DIR || realDest.startsWith(KIT_DIR + path.sep)) {
     fail(`Refusing to export kit into itself or its subdirectory: ${destAbs}`);
   }
+  const destSt = lstatOrNull(destAbs);
+  if (destSt && destSt.isSymbolicLink() && !fs.existsSync(destAbs)) {
+    fail(`Export destination is a broken symlink: ${destAbs}`);
+  }
   if (fs.existsSync(destAbs)) {
     if (!fs.statSync(destAbs).isDirectory()) {
       fail(`Export destination exists and is not a directory: ${destAbs}`);
@@ -2625,6 +3075,7 @@ if (flags.help && cmd && cmd !== 'help' && cmd !== '-h' && cmd !== '--help') {
   cmdHelp();
   process.exit(0);
 }
+validateCommandFlags(cmd, flags);
 
 switch (cmd) {
   case undefined:

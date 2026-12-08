@@ -7,15 +7,25 @@
 // ❌ Incorrect 1：无界 Promise.all 并发 5000 次查库/调第三方，瞬间打死连接池与下游
 await Promise.all(userIds.map((id) => syncUserToThirdParty(id)));
 
-// ✅ Correct 1：受控并发分批（如并发度 5–10），单条失败可隔离记录
-async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+// ✅ Correct 1：受控并发分批（如并发度 5–10），单条失败安全隔离记录且防 limit <= 0
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  if (items.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
   let nextIdx = 0;
   await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
+    Array.from({ length: concurrency }, async () => {
       while (nextIdx < items.length) {
         const i = nextIdx++;
-        results[i] = await fn(items[i]);
+        try {
+          results[i] = { status: 'fulfilled', value: await fn(items[i]) };
+        } catch (reason) {
+          results[i] = { status: 'rejected', reason };
+        }
       }
     }),
   );

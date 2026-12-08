@@ -30,4 +30,4 @@
 
 ## 4. 最终决策结论与后续动作（将沉淀为 ADR）
 - **选定方案与硬约束**：<!-- TODO: 后续开发必须遵守的技术边界 -->
-- **下一步动作**：<!-- TODO: 放弃 / 另建正式变更单 `vibe new <slug> --type feat --size M/L` -->
+- **下一步动作**：<!-- TODO: 放弃 / 另建正式变更单 `vibe new <slug> --type feat --size M|L` -->

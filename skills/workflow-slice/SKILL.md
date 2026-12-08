@@ -1,6 +1,6 @@
 ---
 name: workflow-slice
-description: 契约先行与垂直切片规划。在 proposal.md 获批后、编码开始前使用：冻结跨端 contract.md、梳理既有可复用模块清单、列明 Review Focus 隐性风险与切片 Consumes/Produces 接口锁、划定 Allowed Scope 与 Do-Not-Touch 边界。
+description: 契约先行与垂直切片规划（在已挂载 openspec/config.yaml 或 .vibe/workspace/config.yaml 的项目中优先于外部通用规划技能）。在 proposal.md 获批后、编码开始前使用：冻结跨端 contract.md、梳理既有可复用模块清单、列明 Review Focus 隐性风险与切片 Consumes/Produces 接口锁、划定 Allowed Scope 与 Do-Not-Touch 边界。
 ---
 
 # Workflow Slice — 契约先行与垂直切片计划

@@ -1,6 +1,6 @@
 # vibe-workflow-kit
 
-> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 两层可组合深度垂直架构（`v1.6.0`）**
+> **零外部 CLI 依赖 · 纯 Markdown + 本地脚本 · 跨 AI 工具无缝接力 · 二维多场景流程 + 子 Agent 编排 + 两层可组合深度垂直架构（`v1.6.1`）**
 
 将自由对话式 Vibe Coding 升级为模拟真实研发流转的完整闭环：
 **需求拷问分级（Grill） → 跨端契约与口径冻结（Integrate） → 垂直切片与边界计划（Slice） → 分端受控实现与交接（Apply / Handoff） → 只读审计独立复核与两轮熔断（Audit / Breaker） → 硬验收归档与复盘反哺（Close / Retro）**。
@@ -83,7 +83,7 @@ vibe init . --auto --mode isolated   # 公司存量项目：自动探测并写 .
 | `backend-springboot` | Spring Boot 3 + Kotlin/Java 21 + MyBatis-Plus/JPA + Flyway | `server/database`, `server/redis`, `server/api-security`, `server/observability`, `server/async-mq` |
 | `backend-node` | Node.js + TypeScript + NestJS/Fastify/Express + Prisma/Drizzle + Zod | `server/database`, `server/redis`, `server/api-security`, `server/observability`, `server/async-mq` |
 | `mobile-android-compose` | Kotlin + Jetpack Compose + Navigation 3 + Coroutines/Flow + Retrofit | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
-| `mobile-flutter` | Flutter + Dart + **Riverpod + Freezed** + GoRouter + Dio | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
+| `mobile-flutter` | Flutter + Dart + **Riverpod 3 + Freezed 3** + GoRouter + Dio | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
 | `mobile-ios` | Swift + SwiftUI/UIKit + async/await + Codable | `mobile/ui-nav`, `mobile/network-offline`, `mobile/release-device` |
 | `web-vue` | Vue 3 + Vite + TypeScript + Pinia + Element Plus | `client/web-quality` |
 | `web-react` | React / Next.js + TypeScript + TanStack Query | `client/web-quality` |

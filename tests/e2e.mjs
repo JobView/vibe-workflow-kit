@@ -97,7 +97,7 @@ test('kit integrity: version sync, line budgets, strict zero coupling, packs & c
   const packsOut = runVibe(['packs'], KIT_DIR);
   assert.equal(packsOut.status, 0);
   assert.match(packsOut.stdout, /Available Domain Packs \(9\)/);
-  assert.match(packsOut.stdout, /Riverpod \+ Freezed/);
+  assert.match(packsOut.stdout, /Riverpod 3 \+ Freezed 3/);
 
   const capsOut = runVibe(['caps', '--category', 'server'], KIT_DIR);
   assert.equal(capsOut.status, 0);
@@ -661,5 +661,401 @@ test('round-2 adversarial regressions: R2-01..R2-15 (rm/mv hook, trailing-slash 
     assert.notEqual(runVibe(['export', regFile], KIT_DIR).status, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('round-3 adversarial regressions: R3-CLI-01..R3-CLI-14 (typechange, staged diff-check, --base injection, globs, bullets, flags, sub-ws, yaml, secrets)', () => {
+  const dir = makeTempGitRepo('vibe-r3-');
+  const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-nongit-'));
+  const subParent = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-subws-'));
+  try {
+    // R3-CLI-09 & R3-CLI-13: strict init validation (file target, bad --tools, duplicate alias, empty relPath, empty spec)
+    const regTarget = path.join(dir, 'server', 'src', 'app.ts');
+    assert.notEqual(runVibe(['init', regTarget, '--auto'], dir).status, 0);
+    assert.notEqual(runVibe(['init', dir, '--auto', '--tools', 'claude,cursro'], dir).status, 0);
+    assert.notEqual(runVibe(['init', dir, '--domains', 'web:web-vue:a,web:web-react:b'], dir).status, 0);
+    assert.notEqual(runVibe(['init', dir, '--domains', 'backend:backend-node:'], dir).status, 0);
+    assert.notEqual(runVibe(['init', dir, '--domains', ' , '], dir).status, 0);
+
+    // R3-CLI-08: newline YAML injection in --name escapes cleanly on one line
+    const initRes = runVibe(
+      [
+        'init',
+        '.',
+        '--mode',
+        'root',
+        '--tools',
+        'none',
+        '--name',
+        "Bob's App\nworkspace_mode: evil",
+        '--domains',
+        'backend:backend-node:server,admin:web-vue:admin',
+      ],
+      dir
+    );
+    assert.equal(initRes.status, 0, initRes.stderr);
+    const cfgRaw = fs.readFileSync(path.join(dir, 'openspec', 'config.yaml'), 'utf8');
+    assert.doesNotMatch(cfgRaw, /^workspace_mode:\s*evil/m, 'newline in --name must not inject YAML keys');
+    assert.equal(runGit(['add', '-A'], dir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init r3'], dir).status, 0);
+
+    // R3-CLI-06: per-command flag validation catches --domain vs --domains swap with hint
+    const wrongFlagNew = runVibe(['new', 'fix-auth', '--type', 'fix', '--domain', 'backend'], dir);
+    assert.notEqual(wrongFlagNew.status, 0);
+    assert.match(wrongFlagNew.stderr, /Did you mean "--domains"\?/);
+    const wrongFlagCtx = runVibe(['context', 'fix-auth', '--domains', 'backend'], dir);
+    assert.notEqual(wrongFlagCtx.status, 0);
+    assert.match(wrongFlagCtx.stderr, /Did you mean "--domain"\?/);
+
+    // R3-CLI-08: empty YAML scalar root_agents_path: does not crash vibe doctor
+    const cfgPath = path.join(dir, 'openspec', 'config.yaml');
+    const savedCfg = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(cfgPath, savedCfg.replace(/root_agents_path:.*/, 'root_agents_path:'), 'utf8');
+    const docEmptyScalar = runVibe(['doctor'], dir);
+    assert.equal(docEmptyScalar.status, 0, docEmptyScalar.stderr);
+    fs.writeFileSync(cfgPath, savedCfg, 'utf8');
+
+    // R3-CLI-14: sync-packs --router refuses mangled markers BEFORE mutating adr/_template.md
+    const adrTpl = path.join(dir, 'openspec', 'adr', '_template.md');
+    const agentsPath = path.join(dir, 'AGENTS.md');
+    const savedAgents = fs.readFileSync(agentsPath, 'utf8');
+    fs.unlinkSync(adrTpl);
+    fs.writeFileSync(agentsPath, '# broken router without markers\n', 'utf8');
+    const preFail = runVibe(['sync-packs', '--router'], dir);
+    assert.notEqual(preFail.status, 0);
+    assert.equal(fs.existsSync(adrTpl), false, 'sync-packs --router must fail before creating adr/_template.md');
+    fs.writeFileSync(agentsPath, savedAgents, 'utf8');
+    assert.equal(runVibe(['sync-packs'], dir).status, 0);
+    assert.equal(fs.existsSync(adrTpl), true);
+
+    // R3-CLI-10: modifying .gitignore during a spike MUST fail diff-check
+    assert.equal(runVibe(['new', 'eval-cache', '--type', 'spike', '--domains', 'backend'], dir).status, 0);
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'tmp/\n');
+    const spikeGitignore = runVibe(['diff-check', 'eval-cache'], dir);
+    assert.notEqual(spikeGitignore.status, 0, '.gitignore must not bypass spike explore-only gate');
+    assert.match(spikeGitignore.stdout, /\.gitignore/);
+    fs.unlinkSync(path.join(dir, '.gitignore'));
+    const changesDir = path.join(dir, 'openspec', 'changes');
+    for (const d of fs.readdirSync(changesDir)) {
+      if (d !== 'archive') fs.rmSync(path.join(changesDir, d), { recursive: true, force: true });
+    }
+
+    // Create a feat change to test R3-CLI-01..06 & R3-CLI-11
+    assert.equal(runVibe(['new', 'r3-checks', '--type', 'feat', '--size', 'S', '--domains', 'backend'], dir).status, 0);
+    const chDir = path.join(
+      changesDir,
+      fs.readdirSync(changesDir).find((n) => n.endsWith('-r3-checks'))
+    );
+    const tasksPath = path.join(chDir, 'tasks.md');
+
+    // R3-CLI-06: vibe verify --domain <unknown> --run fails instead of exiting 0
+    const badVerify = runVibe(['verify', 'r3-checks', '--domain', 'backned', '--run'], dir);
+    assert.notEqual(badVerify.status, 0);
+    assert.match(badVerify.stderr, /Unknown domain "backned"/);
+
+    // R3-CLI-03: --base option injection blocked & creates no output file
+    const pwnOut = path.join(os.tmpdir(), `vibe-pwn-${Date.now()}`);
+    const injRes = runVibe(['diff-check', 'r3-checks', `--base=--output=${pwnOut}`], dir);
+    assert.notEqual(injRes.status, 0);
+    assert.match(injRes.stderr, /Invalid --base ref/);
+    assert.equal(fs.existsSync(`${pwnOut}...HEAD`), false);
+
+    // R3-CLI-03: diff-check outside any Git repo fails instead of silent PASS
+    assert.equal(runVibe(['init', '.', '--mode', 'root', '--tools', 'none', '--domains', 'app:generic:.'], nonGitDir).status, 0);
+    assert.equal(runVibe(['new', 'nogit-ch', '--type', 'feat', '--size', 'S'], nonGitDir).status, 0);
+    const nonGitDc = runVibe(['diff-check', 'nogit-ch'], nonGitDir);
+    assert.notEqual(nonGitDc.status, 0);
+    assert.match(nonGitDc.stderr, /No Git repository found/);
+
+    // R3-CLI-04 & R3-CLI-05: leading-slash Do-Not-Touch, * list marker, outer-annotation stripping, dir/* non-recursive, Next.js (group) preserved
+    fs.mkdirSync(path.join(dir, 'server', 'src', 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'app', '(auth)', '[id]'), { recursive: true });
+    fs.writeFileSync(
+      tasksPath,
+      [
+        '# Tasks: r3-checks',
+        '',
+        '- **Change ID**: `r3-checks`',
+        '- **Type**: `feat`',
+        '- **Size**: `S`',
+        '- **Domains**: `backend`',
+        '',
+        '## Allowed Scope',
+        '* `server/src/*`（禁止修改 `.` 根目录与 `admin/`）',
+        '1. `app/(auth)/[id]/page.tsx`',
+        '',
+        '## Do-Not-Touch',
+        '* `/server/core/`（仅可在 `server/src/app.ts` 引用）',
+        '',
+        '## Review Focus',
+        '- none',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'server', 'src', 'app.ts'), 'export const ok = 2;\n'); // allowed by server/src/*
+    fs.writeFileSync(path.join(dir, 'server', 'src', 'nested', 'deep.ts'), 'export const d = 1;\n'); // MUST NOT match server/src/*
+    fs.writeFileSync(path.join(dir, 'server', 'core', 'base.ts'), 'export const core = 2;\n'); // MUST hit /server/core/
+    fs.writeFileSync(path.join(dir, 'app', '(auth)', '[id]', 'page.tsx'), 'export default null;\n'); // MUST match Next.js path
+    const scopeRes = runVibe(['diff-check', 'r3-checks'], dir);
+    assert.notEqual(scopeRes.status, 0);
+    assert.match(scopeRes.stdout, /Do-Not-Touch Violations[\s\S]*server\/core\/base\.ts/);
+    assert.doesNotMatch(scopeRes.stdout, /Do-Not-Touch Violations[\s\S]*server\/src\/app\.ts/);
+    assert.match(scopeRes.stdout, /Out of Allowed Scope[\s\S]*server\/src\/nested\/deep\.ts/);
+    assert.doesNotMatch(scopeRes.stdout, /Out of Allowed Scope[\s\S]*app\/\(auth\)\/\[id\]\/page\.tsx/);
+    assert.equal(runGit(['checkout', '--', '.'], dir).status, 0);
+    fs.rmSync(path.join(dir, 'server', 'src', 'nested'), { recursive: true, force: true });
+    fs.rmSync(path.join(dir, 'app'), { recursive: true, force: true });
+
+    // R3-CLI-02 & R3-CLI-11: staged-only secret caught by diff-check even when worktree is clean + modern secret patterns
+    const ghPat = 'github_' + 'pat_11ABCDEF0123456789_abcdefghijklmnop';
+    const aliKey = 'LT' + 'AI5tAbCdEfGhIjKlMnOpQr';
+    const dbUri = 'postgres' + '://admin:RealProdPass99@db.prod.internal:5432/app';
+    const safeDbUri = 'postgres' + '://admin:RealProdPass99@localhost:5432/app';
+    const stagedTarget = path.join(dir, 'server', 'src', 'app.ts');
+    const origApp = fs.readFileSync(stagedTarget, 'utf8');
+    fs.writeFileSync(
+      stagedTarget,
+      `export const s = ["${ghPat}", "${aliKey}", "${dbUri}", "${safeDbUri}"];\n`
+    );
+    assert.equal(runGit(['add', 'server/src/app.ts'], dir).status, 0);
+    // Clean worktree file while secret stays staged in index!
+    fs.writeFileSync(stagedTarget, origApp);
+    const stagedDc = runVibe(['diff-check', 'r3-checks'], dir);
+    assert.notEqual(stagedDc.status, 0, 'diff-check must catch secrets staged in Git index even if worktree is clean');
+    assert.match(stagedDc.stdout, /GitHub Token.*\[staged\]/);
+    assert.match(stagedDc.stdout, /Alibaba Cloud AccessKey.*\[staged\]/);
+    assert.match(stagedDc.stdout, /Database URI with Password.*\[staged\]/);
+    assert.equal(runGit(['reset', '--hard', 'HEAD'], dir).status, 0);
+
+    // R3-CLI-01 & R3-CLI-12: broken symlink hook refusal/force-replace + Git typechange (T) secret block
+    const hookFile = path.join(dir, '.git', 'hooks', 'pre-commit');
+    fs.symlinkSync(path.join(dir, 'nonexistent-hook-target'), hookFile);
+    assert.notEqual(runVibe(['hook', 'install', '--strict'], dir).status, 0, 'must refuse broken symlink without --force');
+    assert.equal(runVibe(['hook', 'install', '--strict', '--force'], dir).status, 0);
+    // Track a symlink, then replace it with a regular file containing a secret (Git status T = typechange)
+    fs.symlinkSync('app.ts', path.join(dir, 'server', 'src', 'link.ts'));
+    assert.equal(runGit(['add', 'server/src/link.ts'], dir).status, 0);
+    assert.equal(runGit(['commit', '--no-verify', '-qm', 'track symlink'], dir).status, 0);
+    fs.unlinkSync(path.join(dir, 'server', 'src', 'link.ts'));
+    const stripeKey = 'sk_' + 'live_REAL9876543210abcdefghijkl';
+    fs.writeFileSync(path.join(dir, 'server', 'src', 'link.ts'), `export const k = "${stripeKey}";\n`);
+    assert.equal(runGit(['add', 'server/src/link.ts'], dir).status, 0);
+    const tcCommit = runGit(['commit', '-m', 'typechange with secret'], dir);
+    assert.notEqual(tcCommit.status, 0, 'pre-commit hook must scan Git typechange (T) staged blobs');
+    assert.match(tcCommit.stderr, /Stripe Live Key/);
+    assert.equal(runGit(['reset', '--hard', 'HEAD'], dir).status, 0);
+    assert.equal(runVibe(['hook', 'uninstall'], dir).status, 0);
+
+    // R3-CLI-07 & R3-CLI-13: subdirectory workspace hook mapping + --mode isolated --git-exclude=false
+    assert.equal(runGit(['init', '-q'], subParent).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.com'], subParent).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test'], subParent).status, 0);
+    const pkgDir = path.join(subParent, 'packages', 'app');
+    fs.mkdirSync(path.join(pkgDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pkgDir, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'src', 'index.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(pkgDir, 'core', 'base.ts'), 'export const b = 1;\n');
+    assert.equal(runGit(['add', '-A'], subParent).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init parent'], subParent).status, 0);
+    assert.equal(
+      runVibe(['init', '.', '--mode', 'isolated', '--git-exclude=false', '--domains', 'app:generic:.'], pkgDir).status,
+      0
+    );
+    const excludeFile = path.join(subParent, '.git', 'info', 'exclude');
+    const excludeTxt = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
+    assert.doesNotMatch(excludeTxt, /\.vibe\//, '--git-exclude=false must skip writing .git/info/exclude');
+    assert.equal(runVibe(['new', 'sub-ws', '--type', 'feat', '--size', 'S'], pkgDir).status, 0);
+    const subChRoot = path.join(pkgDir, '.vibe', 'workspace', 'changes');
+    const subChDir = path.join(subChRoot, fs.readdirSync(subChRoot).find((n) => n.endsWith('-sub-ws')));
+    fs.writeFileSync(
+      path.join(subChDir, 'tasks.md'),
+      '# Tasks\n- **Type**: `feat`\n- **Size**: `S`\n- **Domains**: `app`\n## Allowed Scope\n- `src/`\n## Do-Not-Touch\n- `core/`\n'
+    );
+    assert.equal(runVibe(['hook', 'install', '--strict'], pkgDir).status, 0);
+    fs.writeFileSync(path.join(pkgDir, 'core', 'base.ts'), 'export const b = 2;\n');
+    assert.equal(runGit(['add', 'packages/app/core/base.ts'], subParent).status, 0);
+    const subBlock = runGit(['commit', '-m', 'touch sub-ws protected core'], subParent);
+    assert.notEqual(subBlock.status, 0, 'subdirectory workspace strict hook must block Do-Not-Touch core/');
+    assert.match(subBlock.stderr, /Do-Not-Touch/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(nonGitDir, { recursive: true, force: true });
+    fs.rmSync(subParent, { recursive: true, force: true });
+  }
+});
+
+test('round-4 adversarial regressions: DB URI templates, Redis AUTH, sibling/sub-ws hook, ../ glob containment, YAML single-quote escapes', () => {
+  const dir = makeTempGitRepo('vibe-r4-');
+  const multiRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-r4-multi-'));
+  const uncreatedDir = path.join(os.tmpdir(), `vibe-r4-nocreate-${Date.now()}`);
+  try {
+    // P2-3: invalid --tools fails BEFORE creating targetDir on disk
+    assert.notEqual(runVibe(['init', uncreatedDir, '--tools', 'claude,invalid'], dir).status, 0);
+    assert.equal(fs.existsSync(uncreatedDir), false, 'init must not create targetDir when validation fails');
+
+    assert.equal(
+      runVibe(['init', '.', '--mode', 'root', '--tools', 'none', '--domains', 'backend:backend-node:server'], dir).status,
+      0
+    );
+    assert.equal(runGit(['add', '-A'], dir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init r4'], dir).status, 0);
+
+    // P1-5: YAML single-quoted '' escape preserves # inside value & commas/brackets in flow arrays
+    const cfgPath = path.join(dir, 'openspec', 'config.yaml');
+    const savedCfg = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(
+      cfgPath,
+      savedCfg.replace(/project_name:.*/, "project_name: 'Bob''s #1 App' # trailing comment"),
+      'utf8'
+    );
+    const docSq = runVibe(['doctor'], dir);
+    assert.equal(docSq.status, 0, docSq.stderr);
+    assert.match(docSq.stdout, /Bob's #1 App/);
+    // Also test '' inside domain.yaml verify_commands
+    const domYamlPath = path.join(dir, 'openspec', 'domains', 'backend', 'domain.yaml');
+    const savedDomYaml = fs.readFileSync(domYamlPath, 'utf8');
+    fs.writeFileSync(
+      domYamlPath,
+      savedDomYaml.replace(/verify_commands:[\s\S]*?high_risk_patterns:/, "verify_commands:\n  - 'node -e \"console.log(1)\" # keep'\nhigh_risk_patterns:"),
+      'utf8'
+    );
+    assert.equal(runVibe(['new', 'r4-check', '--type', 'feat', '--size', 'S', '--domains', 'backend'], dir).status, 0);
+    const verifySq = runVibe(['verify', 'r4-check', '--run'], dir);
+    assert.equal(verifySq.status, 0, verifySq.stderr);
+    fs.writeFileSync(cfgPath, savedCfg, 'utf8');
+    fs.writeFileSync(domYamlPath, savedDomYaml, 'utf8');
+
+    // P1-1, P1-2, P2-6: Env-var/template DB URIs & CSS sk- classes pass; username-less Redis AUTH & real $ pass caught
+    const appFile = path.join(dir, 'server', 'src', 'app.ts');
+    const origApp = fs.readFileSync(appFile, 'utf8');
+    fs.writeFileSync(
+      appFile,
+      [
+        'export const t1 = "postgres://user:${DB_PASSWORD}@prod-db.internal:5432/app";',
+        'export const t2 = "postgresql://app:$POSTGRES_PASSWORD@db.prod.svc:5432/main";',
+        'export const t3 = "postgres://admin:<password>@db.prod.internal:5432/app";',
+        'export const t4 = "mysql://app:{{DB_PASSWORD}}@db.internal:3306/app";',
+        'export const css = "sk-loading-skeleton-avatar sk-chasing-dots-spinner-animation";',
+      ].join('\n')
+    );
+    const cleanTmpl = runVibe(['diff-check', 'r4-check'], dir);
+    assert.equal(cleanTmpl.status, 0, `Template DB URIs and CSS sk- classes must NOT false-positive:\n${cleanTmpl.stdout}`);
+
+    const redisLeak = 'rediss' + '://:RealSecretPass123@r-bp1abc.redis.rds.aliyuncs.com:6379/0';
+    const pgDollarLeak = 'postgres' + '://admin:Real$Pass99@db.prod.internal:5432/app';
+    fs.writeFileSync(appFile, `export const r = "${redisLeak}";\nexport const p = "${pgDollarLeak}";\n`);
+    const leakRes = runVibe(['diff-check', 'r4-check'], dir);
+    assert.notEqual(leakRes.status, 0, 'username-less Redis AUTH URI and real $ password MUST be caught');
+    assert.match(leakRes.stdout, /app\.ts:1.*Database URI with Password/);
+    assert.match(leakRes.stdout, /app\.ts:2.*Database URI with Password/);
+    fs.writeFileSync(appFile, origApp);
+
+    // P2-5: single ASCII hyphen " - " annotation stripped & multiline HTML comment does not leak bullets
+    const changesRoot = path.join(dir, 'openspec', 'changes');
+    const chDir = path.join(changesRoot, fs.readdirSync(changesRoot).find((n) => n.endsWith('-r4-check')));
+    fs.writeFileSync(
+      path.join(chDir, 'tasks.md'),
+      [
+        '# Tasks',
+        '- **Type**: `feat`',
+        '- **Size**: `S`',
+        '- **Domains**: `backend`',
+        '## Allowed Scope',
+        '- `server/src/` - see `docs/other.md`',
+        '## Do-Not-Touch',
+        '<!--',
+        '- `server/src/app.ts`',
+        '-->',
+      ].join('\n')
+    );
+    fs.writeFileSync(appFile, 'export const ok = 3;\n');
+    const p25Res = runVibe(['diff-check', 'r4-check'], dir);
+    assert.equal(p25Res.status, 0, `Multiline comment must not leak Do-Not-Touch:\n${p25Res.stdout}`);
+    fs.writeFileSync(appFile, origApp);
+
+    // P2-1 & P2-2: nonexistent --workspace fails on hook install; symlink-to-dir hook does not crash hook status
+    assert.notEqual(runVibe(['hook', 'install', '--strict', '--workspace', '/tmp/no-such-vibe-ws'], dir).status, 0);
+    const dummyDir = path.join(dir, 'tmp-hook-dir');
+    fs.mkdirSync(dummyDir);
+    const hookFile = path.join(dir, '.git', 'hooks', 'pre-commit');
+    fs.symlinkSync(dummyDir, hookFile);
+    const symStatus = runVibe(['hook', 'status'], dir);
+    assert.equal(symStatus.status, 0, symStatus.stderr);
+    assert.match(symStatus.stdout, /unmanaged symlink/);
+    fs.unlinkSync(hookFile);
+
+    // P1-3 & P1-4: Subdirectory workspace unrelated monorepo package NOT blocked + sibling repo ../api hook works + ../ blocked from matching "."
+    const monoDir = path.join(multiRoot, 'mono');
+    fs.mkdirSync(path.join(monoDir, 'packages', 'app', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(monoDir, 'packages', 'other'), { recursive: true });
+    assert.equal(runGit(['init', '-q'], monoDir).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.com'], monoDir).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test'], monoDir).status, 0);
+    fs.writeFileSync(path.join(monoDir, 'packages', 'app', 'src', 'a.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(monoDir, 'packages', 'other', 'b.ts'), 'export const b = 1;\n');
+    assert.equal(runGit(['add', '-A'], monoDir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init mono'], monoDir).status, 0);
+    const monoApp = path.join(monoDir, 'packages', 'app');
+    assert.equal(runVibe(['init', '.', '--mode', 'isolated', '--domains', 'app:generic:.'], monoApp).status, 0);
+    assert.equal(runVibe(['new', 'mono-spike', '--type', 'spike'], monoApp).status, 0);
+    assert.equal(runVibe(['hook', 'install', '--strict'], monoApp).status, 0);
+    // Committing unrelated packages/other/b.ts must NOT be falsely blocked by packages/app's spike!
+    fs.writeFileSync(path.join(monoDir, 'packages', 'other', 'b.ts'), 'export const b = 2;\n');
+    assert.equal(runGit(['add', 'packages/other/b.ts'], monoDir).status, 0);
+    const otherCommit = runGit(['commit', '-m', 'unrelated package commit'], monoDir);
+    assert.equal(otherCommit.status, 0, `Unrelated monorepo package must not be blocked:\n${otherCommit.stderr}`);
+
+    // Separate sibling repo ../api with workspace in hub/
+    const hubDir = path.join(multiRoot, 'hub');
+    const apiDir = path.join(multiRoot, 'api');
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.mkdirSync(path.join(apiDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(apiDir, 'core'), { recursive: true });
+    assert.equal(runGit(['init', '-q'], apiDir).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.com'], apiDir).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test'], apiDir).status, 0);
+    fs.writeFileSync(path.join(apiDir, 'src', 'index.ts'), 'export const ok = 1;\n');
+    fs.writeFileSync(path.join(apiDir, 'core', 'base.ts'), 'export const core = 1;\n');
+    assert.equal(runGit(['add', '-A'], apiDir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'init api'], apiDir).status, 0);
+    assert.equal(
+      runVibe(['init', '.', '--mode', 'root', '--tools', 'none', '--domains', 'api:backend-node:../api'], hubDir).status,
+      0
+    );
+    assert.equal(runVibe(['new', 'sib-feat', '--type', 'feat', '--size', 'S', '--domains', 'api'], hubDir).status, 0);
+    const hubChRoot = path.join(hubDir, 'openspec', 'changes');
+    const hubChDir = path.join(hubChRoot, fs.readdirSync(hubChRoot).find((n) => n.endsWith('-sib-feat')));
+    fs.writeFileSync(
+      path.join(hubChDir, 'tasks.md'),
+      '# Tasks\n- **Type**: `feat`\n- **Size**: `S`\n- **Domains**: `api`\n## Allowed Scope\n- `../api/src/`\n## Do-Not-Touch\n- `../api/core/`\n'
+    );
+    assert.equal(
+      runVibe(['hook', 'install', '--strict', '--workspace', path.join(hubDir, 'openspec')], apiDir).status,
+      0
+    );
+    // Allowed file in sibling repo passes!
+    fs.writeFileSync(path.join(apiDir, 'src', 'index.ts'), 'export const ok = 2;\n');
+    assert.equal(runGit(['add', 'src/index.ts'], apiDir).status, 0);
+    const sibOk = runGit(['commit', '-m', 'allowed sibling change'], apiDir);
+    assert.equal(sibOk.status, 0, `Sibling repo allowed commit must pass:\n${sibOk.stderr}`);
+    // Do-Not-Touch file in sibling repo is blocked!
+    fs.writeFileSync(path.join(apiDir, 'core', 'base.ts'), 'export const core = 2;\n');
+    assert.equal(runGit(['add', 'core/base.ts'], apiDir).status, 0);
+    const sibBlock = runGit(['commit', '-m', 'forbidden sibling change'], apiDir);
+    assert.notEqual(sibBlock.status, 0, 'Sibling repo Do-Not-Touch must be blocked');
+    assert.match(sibBlock.stderr, /Do-Not-Touch/);
+
+    // P1-4: "." Allowed Scope must NOT match "../api/src/index.ts"
+    fs.writeFileSync(
+      path.join(hubChDir, 'tasks.md'),
+      '# Tasks\n- **Type**: `feat`\n- **Size**: `S`\n- **Domains**: `api`\n## Allowed Scope\n- `.`\n## Do-Not-Touch\n- `**/index.ts`\n'
+    );
+    const p14Res = runVibe(['diff-check', 'sib-feat'], hubDir);
+    assert.notEqual(p14Res.status, 0, '"." Allowed Scope must not match "../api/..."');
+    assert.match(p14Res.stdout, /Out of Allowed Scope[\s\S]*\.\.\/api\/core\/base\.ts/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(multiRoot, { recursive: true, force: true });
+    fs.rmSync(uncreatedDir, { recursive: true, force: true });
   }
 });

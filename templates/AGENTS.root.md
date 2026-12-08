@@ -43,7 +43,7 @@
 | 级别 | 判定标准 | 必走流程与触发门禁 |
 | :--- | :--- | :--- |
 | **S 级（微型）** | 单端、≤ 3 文件、不动 DB/契约/公共模块 | 亮出改动白名单与验收点 → 编码 → 本端校验 + `git diff --stat`（不走重文档） |
-| **M 级（标准）** | 单端常规需求或 2 端联动 | `workflow-grill` → `vibe new --size M` →（跨端先走 `workflow-integrate` Step 1 冻 `contract.md`）→ `workflow-slice` → 切片实现（跨端后端先行自测再接消费端）→ `workflow-close-retro` |
+| **M 级（标准）** | 单端常规需求或 2 端联动 | `workflow-grill` → `vibe new <slug> --size M` →（跨端先走 `workflow-integrate` Step 1 冻 `contract.md`）→ `workflow-slice` → 切片实现（跨端后端先行自测再接消费端）→ `workflow-close-retro` |
 | **L 级（复杂/高危）** | ≥ 3 端联动、新模块、DB 迁移、资金/权限/多租户/公共基类 | 全套 7 工件 + `workflow-grill`（含 L 级盲审）→ `workflow-integrate` → `workflow-slice` → 独立上下文逐切片实现 → **`workflow-audit`（只读审计 + 逐项决策 + 独立复核）** → `workflow-close-retro` |
 
 ## 6. 三个强制保护与协作协议

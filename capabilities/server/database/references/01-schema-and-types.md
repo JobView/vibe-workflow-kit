@@ -23,8 +23,12 @@ CREATE TABLE biz_order (
   deleted_at   TIMESTAMPTZ NULL
 );
 COMMENT ON TABLE  biz_order              IS '业务订单主表';
+COMMENT ON COLUMN biz_order.id           IS '主键 ID';
+COMMENT ON COLUMN biz_order.tenant_id    IS '租户唯一标识';
 COMMENT ON COLUMN biz_order.pay_amount   IS '实付金额，单位：分';
 COMMENT ON COLUMN biz_order.order_status IS '订单状态：0待支付 1已支付 2已取消';
+COMMENT ON COLUMN biz_order.created_at   IS '创建时间（UTC）';
+COMMENT ON COLUMN biz_order.updated_at   IS '更新时间（UTC）';
 COMMENT ON COLUMN biz_order.deleted_at   IS '软删除时间：NULL=未删除';
 ```
 

@@ -14,7 +14,7 @@ CREATE INDEX idx_biz_order_tenant_status_created
   WHERE deleted_at IS NULL;
 ```
 
-## `[CRITICAL]` 2. 索引失效五大禁用写法
+## `[CRITICAL]` 2. 索引失效三大高频禁用写法
 ```sql
 -- ❌ Incorrect 1：对索引列套函数（索引完全失效）
 SELECT id FROM biz_order WHERE DATE(created_at) = '2026-12-07';

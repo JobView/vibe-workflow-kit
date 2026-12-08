@@ -6,7 +6,7 @@ description: 验收门禁、消融简化、活规格归档与复盘反哺（在�
 # Workflow Close & Retro — 硬验收、消融简化、归档与复盘闭环
 
 ## 第 0 步：自动挂载工作区（孤岛防失明 & 流程优先级）
-- 验收前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，自动由 AI 运行 `vibe diff-check`、`vibe verify --run` 并在人类确认后执行 `vibe archive`。
+- 验收前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，自动由 AI 运行 `vibe diff-check <change-id>`、`vibe verify <change-id> --run`（代码类场景）并在人类确认后执行 `vibe archive <change-id>`。
 - 已挂载 Vibe 控制面的项目内，统一以本套 `vibe` 工作流与 `workflow-*` 技能为准，不混用其他外部流程技能的私有目录或重型仪式。
 
 ## 何时使用
@@ -37,7 +37,7 @@ description: 验收门禁、消融简化、活规格归档与复盘反哺（在�
 ### 第 2 步：范围与边界核验
 - 运行 `vibe diff-check <change-id>`，核验 `Allowed Scope`、`Do-Not-Touch`、高风险路径、敏感密钥泄漏与 Linter/编译器配置防篡改。
 
-### 第 3 步：分端新鲜自动化验收
+### 第 3 步：分端新鲜自动化验收（代码类场景必做，`spike` 纯预研免跑构建）
 - 对每个涉及端，对照 `domains/<端>/verify-checklist.md` 并运行 `vibe verify <change-id> --run`（编译、全量/模块单测、类型检查、静态分析等），完整读取输出。
 
 ### 第 4 步：填报三段式验收证据单（`verify.md`）与场景工件收口

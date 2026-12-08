@@ -63,5 +63,5 @@ description: 轻量化代码与风险审计门禁（在已挂载 openspec/config
   - **YAGNI 核查**：若意见要求“完善/通用化某能力”，先全仓 `grep` 真实调用方，若无人调用直接提议删掉（YAGNI）而非越补越大；
   - **批量意见有歧义先全问清**：收到多条修改意见时，只要有任意条模糊，先一次性问清再动手，按「阻断级 → 简单项 → 复杂逻辑」逐条修改并逐条验证。
 - **执行批准项与独立复核**：
-  - 仅修改批准的 `FIX` 项，严控最小 diff；优先补失败复现测试 → 最小修复 → 跑 `vibe diff-check` 与 `vibe verify --run`；
+  - 仅修改批准的 `FIX` 项，严控最小 diff；优先补失败复现测试 → 最小修复 → 跑 `vibe diff-check <change-id>` 与 `vibe verify <change-id> --run`；
   - 对 P0/P1 执行独立复核并写入 `verify.md`，给出 `PASS` / `FAIL` / `PASS_WITH_RISK` 结论。

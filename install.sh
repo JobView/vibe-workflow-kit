@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+KIT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BIN_TARGET_DIR="${HOME}/.local/bin"
 FORCE=0
 UNINSTALL=0
@@ -29,8 +29,9 @@ if [ "$UNINSTALL" = "0" ]; then
     echo "WARNING: Node.js (>= 18.1) not found in PATH; vibe CLI requires Node.js >= 18.1." >&2
   else
     NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-    if [ "${NODE_MAJOR:-0}" -lt 18 ]; then
-      echo "WARNING: Detected Node.js $(node -v); vibe CLI requires Node.js >= 18.1." >&2
+    NODE_MINOR="$(node -p 'process.versions.node.split(".")[1]' 2>/dev/null || echo 0)"
+    if [ "${NODE_MAJOR:-0}" -lt 18 ] || { [ "${NODE_MAJOR:-0}" -eq 18 ] && [ "${NODE_MINOR:-0}" -lt 1 ]; }; then
+      echo "WARNING: Detected Node.js $(node -v 2>/dev/null || echo unknown); vibe CLI requires Node.js >= 18.1." >&2
     fi
   fi
 fi
@@ -49,7 +50,7 @@ add_skill_target() {
   fi
   [ -d "$dir" ] || return 0
   local real_dir
-  real_dir="$(cd "$dir" && pwd -P)"
+  real_dir="$(CDPATH= cd -- "$dir" && pwd -P)"
   if [ "${#SKILL_TARGETS[@]}" -gt 0 ]; then
     for existing in "${SKILL_TARGETS[@]}"; do
       [ "$existing" = "$real_dir" ] && return 0

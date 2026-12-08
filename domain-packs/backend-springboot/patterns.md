@@ -28,10 +28,13 @@ data class OrderEntity(
     @TableLogic(value = "null", delval = "NOW()") @TableField("deleted_at") var deletedAt: OffsetDateTime? = null,
 )
 
-// 2) Mapper：查含已删除数据时手写原生 SQL（不删 @TableLogic）
+// 2) Mapper：查含已删除数据时手写显式列原生 SQL（不删 @TableLogic，严禁 SELECT *）
 @Mapper
 interface OrderMapper : BaseMapper<OrderEntity> {
-    @Select("SELECT * FROM biz_order WHERE tenant_id = #{tenantId} AND order_no = #{orderNo} LIMIT 1")
+    @Select(
+        "SELECT id, tenant_id, order_no, pay_amount, created_at, updated_at, deleted_at " +
+            "FROM biz_order WHERE tenant_id = #{tenantId} AND order_no = #{orderNo} LIMIT 1"
+    )
     fun findIncludeDeleted(@Param("tenantId") tenantId: String, @Param("orderNo") orderNo: String): OrderEntity?
 }
 

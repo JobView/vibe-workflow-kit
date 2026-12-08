@@ -13,7 +13,7 @@ val taskStack = rememberNavBackStack(AppRoute.Tasks)
 val messageStack = rememberNavBackStack(AppRoute.Messages)
 val mineStack = rememberNavBackStack(AppRoute.Mine)
 ```
-- **根栈 vs Tab 子栈硬边界**：所有二级详情页一律注册在**根 `NavDisplay` 返回栈**，严禁挂进任何 Tab 子栈（否则底栏会跟着二级页走）；所有 Nav3 Route 标注 `@Serializable`。
+- **根栈 vs Tab 子栈硬边界**：所有二级详情页一律注册在**根 `NavDisplay` 返回栈**，严禁挂进任何 Tab 子栈（否则底栏会跟着二级页走）；所有 Nav3 Route 必须实现 `NavKey`（`sealed interface AppRoute : NavKey`）并标注 `@Serializable`。
 
 ## `[CRITICAL]` 2. 全生命周期强类型 Retrofit DTO（防反射崩溃与混淆丢字段）
 ```kotlin

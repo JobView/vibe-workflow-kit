@@ -18,12 +18,14 @@ src/
 // api/order.ts — 严格对齐 contract.md（禁 any）
 export interface OrderItem { id: string; orderNo: string; status: 'PENDING' | 'PAID'; }
 export interface PageResult<T> { total: number; items: T[]; page: number; pageSize: number; }
-export const fetchOrders = (params: { page: number; pageSize: number; keyword?: string }) =>
-  request.get<PageResult<OrderItem>>('/api/v1/orders', { params });
+export const fetchOrders = (
+  params: { page: number; pageSize: number; keyword?: string },
+  signal?: AbortSignal,
+) => request.get<PageResult<OrderItem>>('/api/v1/orders', { params, signal });
 ```
 ```vue
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import { fetchOrders, type OrderItem } from '@/api/order';
 
 const loading = ref(false);
@@ -31,22 +33,29 @@ const errorMsg = ref('');
 const items = ref<OrderItem[]>([]);
 const total = ref(0);
 const query = ref({ page: 1, pageSize: 20, keyword: '' });
+let activeController: AbortController | null = null;
 
 async function load() {
+  activeController?.abort();
+  const controller = new AbortController();
+  activeController = controller;
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await fetchOrders(query.value);
+    const res = await fetchOrders(query.value, controller.signal);
+    if (controller.signal.aborted) return;
     items.value = res.items;
     total.value = res.total;
   } catch (e: unknown) {
+    if (controller.signal.aborted) return;
     errorMsg.value = e instanceof Error ? e.message : '加载失败';
   } finally {
-    loading.value = false;
+    if (activeController === controller) loading.value = false;
   }
 }
-// 筛选条件变化必重置页码至 1
+// 筛选条件变化必重置页码至 1 并取消过期在途请求
 function onSearch() { query.value.page = 1; load(); }
 onMounted(load);
+onUnmounted(() => activeController?.abort());
 </script>
 ```

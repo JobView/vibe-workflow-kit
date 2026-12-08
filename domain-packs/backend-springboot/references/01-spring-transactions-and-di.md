@@ -21,9 +21,17 @@ class OrderService {
 
 // ✅ Correct 1：拆到独立 Bean、或使用注入的 TransactionTemplate 显式控制短事务边界
 @Service
-class OrderService(private val txTemplate: TransactionTemplate) {
+class OrderService(
+    private val txTemplate: TransactionTemplate,
+    private val orderMapper: OrderMapper,
+    private val externalClient: ExternalClient,
+) {
     fun submit(req: CreateReq) {
-        val order = txTemplate.execute { orderMapper.insert(req.toEntity()) }
+        val order = checkNotNull(txTemplate.execute {
+            val entity = req.toEntity()
+            orderMapper.insert(entity) // BaseMapper.insert 返回受影响行数 int，显式返回 entity；execute 可空需 checkNotNull
+            entity
+        })
         externalClient.notifyWithTimeout(order) // 外部 IO 放在事务外！
     }
 }

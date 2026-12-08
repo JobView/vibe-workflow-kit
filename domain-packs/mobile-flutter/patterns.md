@@ -37,7 +37,9 @@ class TaskListController extends _$TaskListController {
 
   Future<void> refresh() async {
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() => ref.read(taskRepoProvider).fetchTasks());
+    final next = await AsyncValue.guard(() => ref.read(taskRepoProvider).fetchTasks());
+    if (!ref.mounted) return; // autoDispose 场景防离页后写 state 崩溃（Riverpod 3）
+    state = next;
   }
 }
 

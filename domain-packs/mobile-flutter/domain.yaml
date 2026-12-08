@@ -1,7 +1,7 @@
 id: "mobile-flutter"
-name: "Flutter 移动端 (Dart + Riverpod + Freezed)"
+name: "Flutter 移动端 (Dart + Riverpod 3 + Freezed 3)"
 category: "mobile"
-default_stack: "Flutter + Dart + Riverpod (Codegen) + Freezed + GoRouter + Dio"
+default_stack: "Flutter + Dart + Riverpod 3 (Codegen) + Freezed 3 + GoRouter + Dio"
 starter_template: ""
 capabilities:
   - "mobile/ui-nav"
