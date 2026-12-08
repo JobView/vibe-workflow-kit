@@ -35,4 +35,5 @@ vibe init . --auto --mode isolated
 ### 第 4 步：体检收口
 运行 `vibe doctor`，确认 `0 error(s), 0 warning(s)` 后向用户汇报：
 - 已挂载模式与识别到的端列表；
-- 后续发起需求的第一条命令：`vibe new <slug> --size M --domains ...`。
+- 后续常用起手命令：`vibe new <slug> --type feat|fix|perf|refactor|hotfix|spike --domains ...`（日常也可直接口头描述需求，由 AI 自动定性并执行 `vibe` 命令）；
+- 可选安装无痕本地提交兜底钩子：`vibe hook install`（写入 `.git/hooks/pre-commit`，零仓库污染，防误提交密钥）。

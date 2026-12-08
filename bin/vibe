@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const __filename = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__filename);
 const KIT_DIR = path.resolve(__dirname, '..');
@@ -379,11 +379,11 @@ function ensureGitExclude(targetDir, entry) {
 // Workspace & Domain discovery
 // ---------------------------------------------------------------------------
 
-function locateWorkspace(flags) {
+function tryLocateWorkspace(flags = {}) {
   if (flags.workspace) {
     const ws = path.resolve(flags.workspace);
     const cfgPath = path.join(ws, 'config.yaml');
-    if (!fs.existsSync(cfgPath)) fail(`Workspace config not found at ${cfgPath}`);
+    if (!fs.existsSync(cfgPath)) return null;
     const projectRoot = ws.endsWith(path.join('.vibe', 'workspace'))
       ? path.resolve(ws, '..', '..')
       : path.resolve(ws, '..');
@@ -404,7 +404,17 @@ function locateWorkspace(flags) {
     if (parent === dir) break;
     dir = parent;
   }
+  return null;
+}
 
+function locateWorkspace(flags = {}) {
+  if (flags.workspace) {
+    const ws = path.resolve(flags.workspace);
+    const cfgPath = path.join(ws, 'config.yaml');
+    if (!fs.existsSync(cfgPath)) fail(`Workspace config not found at ${cfgPath}`);
+  }
+  const found = tryLocateWorkspace(flags);
+  if (found) return found;
   fail(
     'No initialized Vibe workspace found (checked openspec/config.yaml and .vibe/workspace/config.yaml). Run `vibe init --auto` first.'
   );
@@ -787,7 +797,8 @@ ${c('cyan', 'Usage:')}
   vibe diff-check <change-id> [--base <ref>]           核验改动边界/禁改区/高危路径/密钥防泄漏/Lint防篡改
   vibe verify <change-id> [--domain <d>] [--run]       展示或自动执行各端校验命令并输出证据摘要
   vibe archive <change-id> [--force]                   校验门禁通过后合并 Delta Spec / 契约并归档
-  vibe sync-packs [--force]                            同步最新验收清单、黄金范例与深度专题 (保留项目定制规则)
+  vibe sync-packs [--router] [--force]                 同步验收清单/范例/深度专题；加 --router 安全刷新根宪章(保留定制红线)
+  vibe hook <install|uninstall|status> [--strict]      安装/卸载无痕本地 pre-commit 兜底钩子(防密钥泄漏 + 范围预警)
   vibe export <dest-dir> [--force]                     导出纯净通用套件到独立目录
 
 ${c('cyan', 'Init Options:')}
@@ -845,6 +856,43 @@ function cmdCaps(flags) {
   console.log(`Usage: ${c('cyan', 'vibe context <change-id> --cap server/database,server/redis')}  (or ${c('cyan', '--cap server')} for a whole category)`);
 }
 
+function extractCustomRedlines(existingText) {
+  if (!existingText) return '';
+  const m = existingText.match(/<!--\s*vibe:custom-redlines:start\s*-->([\s\S]*?)<!--\s*vibe:custom-redlines:end\s*-->/);
+  return m ? m[1].trim() : '';
+}
+
+function buildDomainRouterRows(wsRel, domainSpecs) {
+  const rows = [
+    '| 端标识 | 代码路径 | 垂直包 | 端规范与验收门禁 |',
+    '| :--- | :--- | :--- | :--- |',
+  ];
+  for (const d of domainSpecs) {
+    const rulesRel = `${wsRel}/domains/${d.alias}/rules.md`;
+    const checklistRel = `${wsRel}/domains/${d.alias}/verify-checklist.md`;
+    rows.push(`| \`${d.alias}\` | \`${d.relPath}\` | \`${d.pack}\` | \`${rulesRel}\` · \`${checklistRel}\` |`);
+  }
+  return rows;
+}
+
+function renderRootAgents({ projectName, wsRel, routerRows, extraRedlines = '' }) {
+  const trimmedExtra = String(extraRedlines || '').trim();
+  const rendered = renderTemplate(readTemplate('AGENTS.root.md'), {
+    PROJECT_NAME: projectName,
+    KIT_VERSION: VERSION,
+    WORKSPACE_REL: wsRel,
+    VIBE_BIN: 'vibe',
+    DOMAIN_ROUTER_TABLE: routerRows.join('\n'),
+    PROJECT_EXTRA_REDLINES: trimmedExtra,
+  });
+  return trimmedExtra
+    ? rendered
+    : rendered.replace(
+        /<!-- vibe:custom-redlines:start -->\r?\n\r?\n<!-- vibe:custom-redlines:end -->/,
+        '<!-- vibe:custom-redlines:start -->\n<!-- vibe:custom-redlines:end -->'
+      );
+}
+
 function cmdInit(positional, flags) {
   const packs = getAvailablePacks();
   const targetDir = path.resolve(positional[0] || process.cwd());
@@ -872,10 +920,7 @@ function cmdInit(positional, flags) {
   ensureDir(path.join(wsDir, 'domains'));
 
   const domainsYamlLines = [];
-  const routerRows = [
-    '| 端标识 | 代码路径 | 垂直包 | 端规范与验收门禁 |',
-    '| :--- | :--- | :--- | :--- |',
-  ];
+  const routerRows = buildDomainRouterRows(wsRel, domainSpecs);
   const mapRows = [];
 
   for (const d of domainSpecs) {
@@ -887,9 +932,6 @@ function cmdInit(positional, flags) {
     domainsYamlLines.push(`    pack: "${d.pack}"`);
     domainsYamlLines.push(`    path: "${d.relPath}"`);
 
-    const rulesRel = `${wsRel}/domains/${d.alias}/rules.md`;
-    const checklistRel = `${wsRel}/domains/${d.alias}/verify-checklist.md`;
-    routerRows.push(`| \`${d.alias}\` | \`${d.relPath}\` | \`${d.pack}\` | \`${rulesRel}\` · \`${checklistRel}\` |`);
     mapRows.push(
       `| \`${d.alias}\` | \`${d.relPath}\` | \`${d.pack}\` | ${packObj.default_stack || '-'} | <!-- TODO --> |`
     );
@@ -919,12 +961,11 @@ function cmdInit(positional, flags) {
     { force }
   );
 
-  const agentsContent = renderTemplate(readTemplate('AGENTS.root.md'), {
-    PROJECT_NAME: projectName,
-    WORKSPACE_REL: wsRel,
-    VIBE_BIN: 'vibe',
-    DOMAIN_ROUTER_TABLE: routerRows.join('\n'),
-    PROJECT_EXTRA_REDLINES: '',
+  const agentsContent = renderRootAgents({
+    projectName,
+    wsRel,
+    routerRows,
+    extraRedlines: '',
   });
   writeTextFile(rootAgentsFile, agentsContent, { force });
 
@@ -1019,6 +1060,41 @@ function cmdSyncPacks(flags) {
     }
     console.log(`  ${c('dim', '[KEPT]')}    ${dom.alias}: rules.md & domain.yaml preserved (project customizations untouched)`);
   }
+
+  // Optional root router refresh (--router) preserving custom redlines
+  const rootAgentsRel = ws.config.root_agents_path || 'AGENTS.md';
+  const rootAgentsPath = path.resolve(ws.projectRoot, rootAgentsRel);
+  const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
+  const existingRouterText = fs.existsSync(rootAgentsPath) ? fs.readFileSync(rootAgentsPath, 'utf8') : '';
+  const currentVerMatch = existingRouterText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
+  const currentVer = currentVerMatch ? currentVerMatch[1] : null;
+
+  if (flags.router) {
+    const customRedlines = extractCustomRedlines(existingRouterText);
+    const domainSpecs = Object.values(ws.domains).map((d) => ({
+      alias: d.alias,
+      pack: d.pack,
+      relPath: d.path,
+    }));
+    const nextRouter = renderRootAgents({
+      projectName: ws.config.project_name || path.basename(ws.projectRoot),
+      wsRel,
+      routerRows: buildDomainRouterRows(wsRel, domainSpecs),
+      extraRedlines: customRedlines,
+    });
+    if (nextRouter === existingRouterText) {
+      console.log(`  ${c('dim', '[UP-TO-DATE]')} ${rootAgentsRel} (v${VERSION})`);
+    } else {
+      writeTextFile(rootAgentsPath, nextRouter, { force: true });
+      console.log(
+        `  ${c('green', '[UPDATED]')} ${rootAgentsRel} (${currentVer || 'legacy'} -> v${VERSION}${customRedlines ? ', custom redlines preserved' : ''})`
+      );
+    }
+  } else if (currentVer !== VERSION) {
+    console.log(
+      `  ${c('cyan', '[DIFF]')}    ${rootAgentsRel} (${currentVer || 'legacy'} vs v${VERSION}) — pass ${c('cyan', '--router')} to safely refresh`
+    );
+  }
 }
 
 function cmdDoctor(flags) {
@@ -1048,9 +1124,19 @@ function cmdDoctor(flags) {
   const maxRoot = Number(ws.config.max_root_agents_lines || 150);
   const rootAgentsPath = path.resolve(ws.projectRoot, ws.config.root_agents_path || 'AGENTS.md');
   if (fs.existsSync(rootAgentsPath)) {
-    const lines = fs.readFileSync(rootAgentsPath, 'utf8').split(/\r?\n/).length;
+    const rootText = fs.readFileSync(rootAgentsPath, 'utf8');
+    const lines = rootText.split(/\r?\n/).length;
     if (lines <= maxRoot) ok(`Root router line budget: ${lines}/${maxRoot} lines (${ws.config.root_agents_path})`);
     else warn(`Root router exceeds budget: ${lines}/${maxRoot} lines — compress or push details into domain rules!`);
+    const verMatch = rootText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
+    const routerVer = verMatch ? verMatch[1] : null;
+    if (routerVer === VERSION) {
+      ok(`Root router template version: v${routerVer}`);
+    } else {
+      warn(
+        `Root router template is outdated (${routerVer || 'legacy'} vs v${VERSION}) — run \`vibe sync-packs --router\` to refresh (preserves custom redlines)`
+      );
+    }
   } else {
     warn(`Root router file not found: ${ws.config.root_agents_path}`);
   }
@@ -1786,6 +1872,180 @@ function cmdArchive(positional, flags) {
   }
 }
 
+const HOOK_MARKER = '# vibe-workflow-kit managed pre-commit hook';
+
+function resolveGitDir(cwd = process.cwd()) {
+  try {
+    const raw = execFileSync('git', ['rev-parse', '--git-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return path.resolve(cwd, raw);
+  } catch {
+    return null;
+  }
+}
+
+function resolveGitTopLevel(cwd = process.cwd()) {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function cmdHook(positional, flags) {
+  const action = (positional[0] || 'status').toLowerCase();
+  const gitDir = resolveGitDir(process.cwd());
+  if (!gitDir) fail('Not inside a Git repository. Run `vibe hook` from inside a Git repo.');
+  const hookPath = path.join(gitDir, 'hooks', 'pre-commit');
+
+  if (action === 'install') {
+    const strict = Boolean(flags.strict);
+    if (fs.existsSync(hookPath)) {
+      const existing = fs.readFileSync(hookPath, 'utf8');
+      if (!existing.includes(HOOK_MARKER) && !flags.force) {
+        fail(`Existing custom pre-commit hook detected at ${hookPath}. Refusing to overwrite without --force.`);
+      }
+    }
+    ensureDir(path.dirname(hookPath));
+    const strictArg = strict ? ' --strict' : '';
+    const script = [
+      '#!/usr/bin/env sh',
+      HOOK_MARKER,
+      'if command -v vibe >/dev/null 2>&1; then',
+      `  vibe hook run-pre-commit${strictArg}`,
+      `elif [ -x "${__filename}" ]; then`,
+      `  "${__filename}" hook run-pre-commit${strictArg}`,
+      'fi',
+      '',
+    ].join('\n');
+    fs.writeFileSync(hookPath, script, 'utf8');
+    fs.chmodSync(hookPath, 0o755);
+    console.log(`${c('green', 'Installed zero-trace pre-commit hook:')} ${hookPath}`);
+    console.log(`  Mode: ${strict ? 'strict (hard-block secrets + scope/spike violations)' : 'default (hard-block secrets, warn on scope drift)'}`);
+    return;
+  }
+
+  if (action === 'uninstall') {
+    if (!fs.existsSync(hookPath)) {
+      console.log(c('dim', `No pre-commit hook found at ${hookPath}.`));
+      return;
+    }
+    const existing = fs.readFileSync(hookPath, 'utf8');
+    if (!existing.includes(HOOK_MARKER)) {
+      fail(`Refusing to remove unmanaged custom hook at ${hookPath}.`);
+    }
+    fs.unlinkSync(hookPath);
+    console.log(`${c('green', 'Removed managed pre-commit hook:')} ${hookPath}`);
+    return;
+  }
+
+  if (action === 'status') {
+    if (!fs.existsSync(hookPath)) {
+      console.log(`Pre-commit hook: ${c('dim', 'not installed')} (${hookPath})`);
+      console.log(`  Run ${c('cyan', 'vibe hook install')} (zero-trace inside .git/hooks/) to enable secret & scope guardrails.`);
+      return;
+    }
+    const existing = fs.readFileSync(hookPath, 'utf8');
+    if (existing.includes(HOOK_MARKER)) {
+      const isStrict = existing.includes('--strict');
+      console.log(`Pre-commit hook: ${c('green', 'installed')} (${isStrict ? 'strict' : 'default'}) — ${hookPath}`);
+    } else {
+      console.log(`Pre-commit hook: ${c('yellow', 'custom unmanaged hook present')} — ${hookPath}`);
+    }
+    return;
+  }
+
+  if (action === 'run-pre-commit') {
+    const strict = Boolean(flags.strict);
+    const repoTop = resolveGitTopLevel(process.cwd()) || process.cwd();
+    let staged = [];
+    try {
+      const out = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+        cwd: repoTop,
+        encoding: 'utf8',
+      });
+      staged = out
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } catch {
+      process.exit(0);
+    }
+    if (staged.length === 0) process.exit(0);
+
+    const secretHits = [];
+    for (const file of staged) {
+      const absPath = path.resolve(repoTop, file);
+      for (const s of scanFileForSecrets(absPath)) {
+        secretHits.push({ file, line: s.line, label: s.label });
+      }
+    }
+
+    if (secretHits.length > 0) {
+      console.error(c('red', `[vibe pre-commit] BLOCKED: Potential secret leak(s) detected in staged files (${secretHits.length}):`));
+      for (const s of secretHits) console.error(`  - ${s.file}:${s.line} (${s.label})`);
+      process.exit(1);
+    }
+
+    const ws = tryLocateWorkspace(flags);
+    if (ws) {
+      const changesRoot = path.join(ws.workspaceDir, 'changes');
+      const active = fs.existsSync(changesRoot)
+        ? fs.readdirSync(changesRoot, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== 'archive')
+        : [];
+      if (active.length === 1) {
+        const chId = active[0].name;
+        const chDir = path.join(changesRoot, chId);
+        const { type, tasksText } = parseChangeMetadata(chDir);
+        const wsRel = path.relative(ws.projectRoot, ws.workspaceDir).replace(/\\/g, '/');
+        const relPrefix = path.relative(ws.projectRoot, repoTop).replace(/\\/g, '/');
+        const toWsRel = (f) => (relPrefix && relPrefix !== '.' ? path.posix.join(relPrefix, f) : f);
+        const businessStaged = staged
+          .map(toWsRel)
+          .filter((f) => !f.startsWith(`${wsRel}/`) && !f.startsWith('.vibe/') && f !== '.gitignore');
+
+        const scopeIssues = [];
+        const linterHits = [];
+
+        if (type === 'spike' && businessStaged.length > 0) {
+          for (const f of businessStaged) scopeIssues.push(`spike explore-only violation: ${f}`);
+        } else if (tasksText) {
+          const allowed = extractMarkdownSectionBullets(tasksText, /^##\s+Allowed Scope/i);
+          const doNotTouch = extractMarkdownSectionBullets(tasksText, /^##\s+Do-Not-Touch/i);
+          for (const f of businessStaged) {
+            const baseName = path.basename(f);
+            if (LINTER_CONFIG_BASENAMES.includes(baseName) && !allowed.some((pat) => pat.endsWith(baseName) || pat === f)) {
+              linterHits.push(f);
+            }
+            const hitForb = doNotTouch.find((pat) => matchesPattern(f, pat));
+            if (hitForb) {
+              scopeIssues.push(`Do-Not-Touch (${hitForb}): ${f}`);
+              continue;
+            }
+            if (allowed.length > 0 && !allowed.some((pat) => matchesPattern(f, pat))) {
+              scopeIssues.push(`Out of Allowed Scope: ${f}`);
+            }
+          }
+        }
+
+        if (linterHits.length > 0) {
+          console.warn(c('yellow', `[vibe pre-commit] WARN (${chId}): Linter/compiler config staged: ${linterHits.join(', ')}`));
+        }
+        if (scopeIssues.length > 0) {
+          const printer = strict ? console.error : console.warn;
+          printer(c(strict ? 'red' : 'yellow', `[vibe pre-commit] ${strict ? 'BLOCKED' : 'WARN'} (${chId} [${type}]):`));
+          for (const issue of scopeIssues) printer(`  - ${issue}`);
+          if (strict) process.exit(1);
+        }
+      }
+    }
+
+    console.log(c('green', `[vibe pre-commit] PASS (${staged.length} staged file(s) scanned)`));
+    return;
+  }
+
+  fail(`Unknown hook action "${action}". Usage: vibe hook <install|uninstall|status> [--strict] [--force]`);
+}
+
 function cmdExport(positional, flags) {
   const dest = positional[0];
   if (!dest) fail('Usage: vibe export <dest-dir> [--force]');
@@ -1852,6 +2112,9 @@ switch (cmd) {
     break;
   case 'archive':
     cmdArchive(positional, flags);
+    break;
+  case 'hook':
+    cmdHook(positional, flags);
     break;
   case 'export':
     cmdExport(positional, flags);

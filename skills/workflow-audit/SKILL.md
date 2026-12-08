@@ -5,6 +5,9 @@ description: 轻量化代码与风险审计门禁（审计只读 + 逐项决策 
 
 # Workflow Audit — 只读审计、逐项决策与独立复核门禁
 
+## 第 0 步：自动挂载工作区
+- 审计前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，自动读取根路由、涉及端 `domains/<端>/rules.md` 与当前变更的 `contract.md` / `tasks.md` 作为审计基准。
+
 ## 何时使用
 - 所有 **L 级**变更收口前；
 - 命中高风险路径的 M 级变更（权限/鉴权、多租户隔离、支付/资金/配额、数据库迁移、公共基类/全局组件）；

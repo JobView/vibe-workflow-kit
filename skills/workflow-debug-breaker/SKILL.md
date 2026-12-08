@@ -5,6 +5,10 @@ description: 系统化排错（fix 场景）与两轮熔断协议。当用户排
 
 # Workflow Debug Breaker — 系统化排错（`fix`）与两轮熔断协议
 
+## 第 0 步：自动挂载工作区（孤岛防失明 & 流程优先级）
+- 开工前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，**自动读取**其指向的根路由（`AGENTS.md` / `AGENTS.pilot.md`）与 `project-map.md`，并由 AI 主动替用户执行 `vibe` 命令。
+- 已挂载 Vibe 控制面的项目内，统一以本套 `vibe` 工作流与 `workflow-*` 技能为准，不混用其他外部流程技能的私有目录或重型仪式。
+
 ## 触发条件
 - 任何 **Bug 排查与修复**（`--type fix`）、测试失败、构建异常、非预期行为；
 - 同一问题经过 **2 轮修改尝试仍未解决**（`handoff.md` 熔断计数达 `2 / 2`）；

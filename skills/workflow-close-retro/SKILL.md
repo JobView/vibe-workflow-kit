@@ -5,6 +5,9 @@ description: 验收门禁、消融简化、活规格归档与复盘反哺。在�
 
 # Workflow Close & Retro — 硬验收、消融简化、归档与复盘闭环
 
+## 第 0 步：自动挂载工作区
+- 验收前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，自动由 AI 运行 `vibe diff-check`、`vibe verify --run` 并在人类确认后执行 `vibe archive`。
+
 ## 何时使用
 - 当前变更（`feat`/`fix`/`perf`/`refactor`/`hotfix`/`spike`）编码或预研完毕，准备验收交付与归档。
 

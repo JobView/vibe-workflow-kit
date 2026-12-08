@@ -5,6 +5,10 @@ description: 多场景日常开发流程路由与执行手册。当用户提出�
 
 # Workflow Scenario — 日常多场景定性路由与执行手册
 
+## 第 0 步：自动挂载工作区（孤岛防失明 & 流程优先级）
+- 开工前先检查当前项目是否存在 `openspec/config.yaml` 或 `.vibe/workspace/config.yaml`；若存在，**自动读取**其指向的根路由（`AGENTS.md` / `AGENTS.pilot.md`）与 `project-map.md`，并由 AI 主动替用户执行 `vibe` 命令。
+- 已挂载 Vibe 控制面的项目内，统一以本套 `vibe` 工作流与 `workflow-*` 技能为准，不混用其他外部流程技能的私有目录或重型仪式。
+
 ## 第一步：3 秒二维定性（收到任务先定性，不瞎开干）
 
 | 场景类型（`--type`） | 典型用户诉求 | 路由去向与 CLI 起手式 |

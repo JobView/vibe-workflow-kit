@@ -1,8 +1,11 @@
 {
   "name": "@jobview/vibe-workflow-kit",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Zero-dependency, tool-agnostic, multi-end SDD Vibe Coding engineering workflow kit",
   "type": "module",
+  "scripts": {
+    "test": "node --test test/e2e.mjs"
+  },
   "bin": {
     "vibe": "./bin/vibe"
   },
