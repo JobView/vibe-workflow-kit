@@ -1443,3 +1443,99 @@ test('vibe update (and upgrade alias): --check, dirty kit guard, ff-only self-up
     fs.rmSync(projDir, { recursive: true, force: true });
   }
 });
+
+test('machine-readable --json outputs (init --dry-run, doctor, status, diff-check, update --check) & Electron hook guard', () => {
+  const dir = makeTempGitRepo('vibe-json-');
+  try {
+    fs.writeFileSync(path.join(dir, 'server', 'package.json'), JSON.stringify({ name: 'srv', dependencies: { fastify: '^4.0.0' } }));
+    fs.writeFileSync(path.join(dir, 'admin', 'package.json'), JSON.stringify({ name: 'adm', dependencies: { vue: '^3.4.0' } }));
+    assert.equal(runGit(['add', '-f', 'server/package.json', 'admin/package.json'], dir).status, 0);
+    assert.equal(runGit(['commit', '-qm', 'add manifests'], dir).status, 0);
+    // 1. init --auto --dry-run --json before initialization (read-only, creates no files)
+    const dryBefore = runVibe(['init', '.', '--auto', '--dry-run', '--json'], dir);
+    assert.equal(dryBefore.status, 0, dryBefore.stderr);
+    const dryBeforeJson = JSON.parse(dryBefore.stdout);
+    assert.equal(dryBeforeJson.ok, true);
+    assert.equal(dryBeforeJson.existingWorkspace, false);
+    assert.equal(dryBeforeJson.inherited, false);
+    assert.ok(dryBeforeJson.detectedDomains.length >= 2);
+    assert.equal(fs.existsSync(path.join(dir, '.vibe')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'openspec')), false);
+
+    // 2. Initialize isolated workspace
+    assert.equal(runVibe(['init', '.', '--auto', '--mode', 'isolated'], dir).status, 0);
+
+    // 2b. init --dry-run --json inside a nested child directory reports inherited parent workspace
+    const childDir = path.join(dir, 'admin');
+    const dryChild = runVibe(['init', '.', '--auto', '--dry-run', '--json'], childDir);
+    assert.equal(dryChild.status, 0, dryChild.stderr);
+    const dryChildJson = JSON.parse(dryChild.stdout);
+    assert.equal(dryChildJson.existingWorkspace, true);
+    assert.equal(dryChildJson.inherited, true);
+    assert.equal(dryChildJson.workspaceRoot, fs.realpathSync(dir));
+
+    // 3. doctor --json
+    const doc = runVibe(['doctor', '--json'], dir);
+    assert.equal(doc.status, 0, doc.stderr);
+    const docJson = JSON.parse(doc.stdout);
+    assert.equal(docJson.ok, true);
+    assert.equal(docJson.mode, 'isolated');
+    assert.equal(docJson.skills.mounted, docJson.skills.total);
+    assert.ok(Array.isArray(docJson.domains) && docJson.domains.length >= 2);
+    assert.equal(docJson.errors.length, 0);
+
+    // 4. status --json (empty -> then with active fix change)
+    const stEmpty = runVibe(['status', '--json'], dir);
+    assert.equal(stEmpty.status, 0, stEmpty.stderr);
+    assert.deepEqual(JSON.parse(stEmpty.stdout).changes, []);
+
+    const mk = runVibe(['new', 'pay-npe', '--type', 'fix', '--domains', 'backend'], dir);
+    assert.equal(mk.status, 0, mk.stderr);
+    const stOne = runVibe(['status', '--json'], dir);
+    assert.equal(stOne.status, 0, stOne.stderr);
+    const stOneJson = JSON.parse(stOne.stdout);
+    assert.equal(stOneJson.changes.length, 1);
+    const ch = stOneJson.changes[0];
+    assert.equal(ch.type, 'fix');
+    assert.equal(ch.breakerCount, 0);
+    assert.equal(ch.artifacts.rca.exists, true);
+    assert.equal(ch.readyToArchive, false);
+
+    // 5. diff-check --json (pass & out-of-scope fail still emits valid JSON)
+    const dcOk = runVibe(['diff-check', ch.id, '--json'], dir);
+    assert.equal(dcOk.status, 0, dcOk.stderr);
+    const dcOkJson = JSON.parse(dcOk.stdout);
+    assert.equal(dcOkJson.ok, true);
+    assert.equal(dcOkJson.summary.errors, 0);
+
+    fs.writeFileSync(path.join(dir, 'admin', 'src', 'main.ts'), 'export const ui = false;\n');
+    const dcFail = runVibe(['diff-check', ch.id, '--json'], dir);
+    assert.equal(dcFail.status, 1);
+    const dcFailJson = JSON.parse(dcFail.stdout);
+    assert.equal(dcFailJson.ok, false);
+    assert.ok(dcFailJson.outOfScope.includes('admin/src/main.ts'));
+    assert.equal(dcFailJson.errors[0].code, 'OUT_OF_SCOPE');
+
+    // 6. update --check --json --project-only
+    const updChk = runVibe(['update', '--check', '--project-only', '--json'], dir);
+    assert.equal(updChk.status, 0, updChk.stderr);
+    const updJson = JSON.parse(updChk.stdout);
+    assert.equal(updJson.ok, true);
+    assert.equal(updJson.project.detected, true);
+    assert.equal(updJson.project.mode, 'isolated');
+    assert.equal(updJson.project.updateAvailable, false);
+
+    // 7. Electron hook guard: when invoked under simulated Electron with no standalone node in PATH,
+    // pre-commit hook must prefix ELECTRON_RUN_AS_NODE=1
+    const hookRes = spawnSync(process.execPath, [VIBE_BIN, 'hook', 'install'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', VIBE_FORCE_ELECTRON_HOOK: '1' },
+    });
+    assert.equal(hookRes.status, 0, hookRes.stderr);
+    const hookBody = fs.readFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), 'utf8');
+    assert.match(hookBody, /ELECTRON_RUN_AS_NODE=1 /);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

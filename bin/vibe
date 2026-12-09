@@ -64,6 +64,8 @@ const BOOLEAN_FLAGS = new Set([
   'check',
   'self-only',
   'project-only',
+  'json',
+  'dry-run',
   'help',
 ]);
 
@@ -152,17 +154,19 @@ const COMMAND_ALLOWED_FLAGS = {
     'copy-skills',
     'link-skills',
     'no-skills',
+    'dry-run',
+    'json',
     'force',
   ]),
   'sync-packs': new Set(['workspace', 'router', 'force']),
   skills: new Set(['workspace', 'force', 'git-exclude', 'no-git-exclude']),
-  update: new Set(['workspace', 'check', 'self-only', 'project-only', 'force']),
-  upgrade: new Set(['workspace', 'check', 'self-only', 'project-only', 'force']),
-  doctor: new Set(['workspace']),
+  update: new Set(['workspace', 'check', 'self-only', 'project-only', 'json', 'force']),
+  upgrade: new Set(['workspace', 'check', 'self-only', 'project-only', 'json', 'force']),
+  doctor: new Set(['workspace', 'json']),
   new: new Set(['workspace', 'type', 'size', 'domains', 'title', 'cap', 'spec']),
-  status: new Set(['workspace']),
+  status: new Set(['workspace', 'json']),
   context: new Set(['workspace', 'domain', 'cap', 'patterns', 'refs']),
-  'diff-check': new Set(['workspace', 'base']),
+  'diff-check': new Set(['workspace', 'base', 'json']),
   verify: new Set(['workspace', 'domain', 'run']),
   archive: new Set(['workspace', 'force']),
   hook: new Set(['workspace', 'strict', 'force']),
@@ -945,7 +949,7 @@ function unmountProjectSkills(projectRoot, { force = false } = {}) {
 // Workspace & Domain discovery
 // ---------------------------------------------------------------------------
 
-function tryLocateWorkspace(flags = {}) {
+function tryLocateWorkspace(flags = {}, startDir = process.cwd()) {
   if (flags.workspace) {
     const ws = path.resolve(flags.workspace);
     const cfgPath = path.join(ws, 'config.yaml');
@@ -956,7 +960,7 @@ function tryLocateWorkspace(flags = {}) {
     return loadWorkspace(projectRoot, ws);
   }
 
-  let dir = process.cwd();
+  let dir = path.resolve(startDir);
   while (true) {
     const rootModeWs = path.join(dir, 'openspec');
     if (fs.existsSync(path.join(rootModeWs, 'config.yaml'))) {
@@ -1766,10 +1770,60 @@ function cmdInit(positional, flags) {
     toolSet = new Set(rawTools);
   }
 
+  const dryRun = Boolean(flags['dry-run']);
+  const asJson = Boolean(flags.json);
+  if (asJson && !dryRun) {
+    fail('Option "--json" for "vibe init" is currently only supported together with "--dry-run".');
+  }
+
   let domainSpecs;
   if (flags.domains) {
     domainSpecs = parseDomainsSpec(flags.domains, packs);
   }
+  if (dryRun) {
+    if (!targetSt) {
+      fail(`Init target does not exist: ${targetDir}`);
+    }
+    if (!domainSpecs) {
+      domainSpecs = autoDetectDomains(targetDir);
+    }
+    const existingWs = tryLocateWorkspace({}, targetDir);
+    const realTarget = fs.realpathSync(targetDir);
+    const realWsRoot = existingWs ? fs.realpathSync(existingWs.projectRoot) : null;
+    const payload = {
+      ok: true,
+      version: VERSION,
+      targetDir: realTarget,
+      projectName,
+      existingWorkspace: Boolean(existingWs),
+      workspaceRoot: realWsRoot,
+      workspaceDir: existingWs ? existingWs.workspaceDir : null,
+      workspaceMode: existingWs ? existingWs.config.workspace_mode || 'root' : null,
+      inherited: Boolean(existingWs && realWsRoot !== realTarget),
+      detectedDomains: domainSpecs.map((d) => ({
+        id: d.alias,
+        pack: d.pack,
+        codePath: d.relPath,
+        stack: packs[d.pack]?.default_stack || '',
+      })),
+    };
+    if (asJson) {
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      console.log(c('bold', `Vibe Init Dry-Run — ${projectName}`));
+      console.log(`  Target: ${realTarget}`);
+      if (payload.existingWorkspace) {
+        console.log(
+          `  Existing workspace: ${payload.workspaceMode} at ${payload.workspaceRoot}${payload.inherited ? ' (inherited parent)' : ''}`
+        );
+      }
+      for (const d of payload.detectedDomains) {
+        console.log(`  - ${d.id}  (${d.pack})  ->  ${d.codePath}`);
+      }
+    }
+    return;
+  }
+
   if (!targetSt) {
     ensureDir(targetDir);
   }
@@ -2005,14 +2059,17 @@ function inspectProjectDrift(ws) {
     existingRouterText.trim().length > 0 && !inspectCustomRedlineMarkers(existingRouterText).valid;
 
   let packDiffCount = 0;
+  const packsOutdated = [];
   for (const dom of Object.values(ws.domains)) {
     const packObj = packs[dom.pack];
     if (!packObj) continue;
+    let domDiff = 0;
     for (const fileName of ['verify-checklist.md', 'patterns.md']) {
       const src = path.join(packObj.dir, fileName);
       const dest = path.join(dom.domainDir, fileName);
       if (isRegularFile(src) && (!isRegularFile(dest) || fs.readFileSync(src, 'utf8') !== fs.readFileSync(dest, 'utf8'))) {
         packDiffCount++;
+        domDiff++;
       }
     }
     const refsSrc = path.join(packObj.dir, 'references');
@@ -2023,9 +2080,11 @@ function inspectProjectDrift(ws) {
         const d = path.join(refsDest, rf);
         if (isRegularFile(s) && (!isRegularFile(d) || fs.readFileSync(s, 'utf8') !== fs.readFileSync(d, 'utf8'))) {
           packDiffCount++;
+          domDiff++;
         }
       }
     }
+    if (domDiff > 0) packsOutdated.push(dom.alias);
   }
 
   const backbone = getProjectBackboneSkills();
@@ -2035,6 +2094,7 @@ function inspectProjectDrift(ws) {
   let skillLinked = 0;
   let skillDiff = 0;
   let skillConflicts = 0;
+  const skillsOutdated = [];
   if (!skillsTargetError) {
     for (const { name, srcDir } of backbone) {
       const dest = path.join(skillsDir, name);
@@ -2050,6 +2110,7 @@ function inspectProjectDrift(ws) {
           const dstMd = path.join(dest, 'SKILL.md');
           if (isRegularFile(srcMd) && fs.readFileSync(srcMd, 'utf8') !== fs.readFileSync(dstMd, 'utf8')) {
             skillDiff++;
+            skillsOutdated.push(name);
           }
         } else {
           skillConflicts++;
@@ -2057,6 +2118,11 @@ function inspectProjectDrift(ws) {
       } else {
         skillConflicts++;
       }
+    }
+  }
+  if (!skillsTargetError && (skillCopied > 0 || skillLinked > 0)) {
+    for (const { name } of backbone) {
+      if (!lstatOrNull(path.join(skillsDir, name))) skillsOutdated.push(name);
     }
   }
   const missingWhenMounted =
@@ -2070,11 +2136,13 @@ function inspectProjectDrift(ws) {
     routerOutdated,
     routerMarkersInvalid,
     packDiffCount,
+    packsOutdated,
     skillsTargetError,
     skillCopied,
     skillLinked,
     skillConflicts,
     skillDiff: skillDiff + Math.max(0, missingWhenMounted),
+    skillsOutdated,
     skillTotal: backbone.length,
   };
 }
@@ -2087,6 +2155,10 @@ function cmdUpdate(flags) {
   const selfOnly = Boolean(flags['self-only']);
   const projectOnly = Boolean(flags['project-only']);
   const force = Boolean(flags.force);
+  const asJson = Boolean(flags.json);
+  if (asJson && !checkOnly) {
+    fail('Option "--json" for "vibe update" is currently only supported together with "--check".');
+  }
 
   const runKitGit = (args) =>
     execFileSync('git', args, {
@@ -2095,6 +2167,125 @@ function cmdUpdate(flags) {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
+
+  if (asJson && checkOnly) {
+    const remote = {
+      checked: false,
+      isOwnGitRepo: false,
+      currentSha: null,
+      branch: null,
+      upstreamLabel: null,
+      behind: 0,
+      ahead: 0,
+      diverged: false,
+      dirty: false,
+      latestVersion: null,
+      updateAvailable: false,
+      error: null,
+    };
+    if (!projectOnly) {
+      try {
+        const top = runKitGit(['rev-parse', '--show-toplevel']);
+        remote.isOwnGitRepo = fs.realpathSync(top) === fs.realpathSync(KIT_DIR);
+      } catch {
+        remote.isOwnGitRepo = false;
+      }
+      if (remote.isOwnGitRepo) {
+        try {
+          remote.currentSha = runKitGit(['rev-parse', '--short', 'HEAD']);
+          remote.branch = runKitGit(['symbolic-ref', '--short', '-q', 'HEAD']);
+          remote.dirty = Boolean(runKitGit(['status', '--porcelain']));
+          let remoteName = '';
+          try {
+            remoteName = runKitGit(['config', '--get', `branch.${remote.branch}.remote`]);
+          } catch {
+            const remotes = runKitGit(['remote']).split(/\r?\n/).filter(Boolean);
+            remoteName = remotes.includes('origin') ? 'origin' : remotes[0] || '';
+          }
+          if (!remoteName || remoteName === '.') {
+            throw new Error(`No external Git remote configured for branch "${remote.branch}".`);
+          }
+          runKitGit(['fetch', '--tags', '--prune', '--', remoteName]);
+          let upstreamFullRef = '';
+          try {
+            const candidateFull = runKitGit(['rev-parse', '--symbolic-full-name', '@{u}']);
+            runKitGit(['rev-parse', '--verify', '--end-of-options', `${candidateFull}^{commit}`]);
+            upstreamFullRef = candidateFull;
+            remote.upstreamLabel = runKitGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+          } catch {
+            for (const branchCand of [remote.branch, 'main', 'master']) {
+              const candFull = `refs/remotes/${remoteName}/${branchCand}`;
+              try {
+                runKitGit(['rev-parse', '--verify', '--end-of-options', `${candFull}^{commit}`]);
+                upstreamFullRef = candFull;
+                remote.upstreamLabel = `${remoteName}/${branchCand}`;
+                break;
+              } catch {
+                // try next candidate
+              }
+            }
+          }
+          if (!upstreamFullRef) {
+            throw new Error(`Could not resolve upstream branch on remote "${remoteName}".`);
+          }
+          const countsRaw = runKitGit(['rev-list', '--left-right', '--count', `HEAD...${upstreamFullRef}`, '--']);
+          const [aheadStr, behindStr] = countsRaw.split(/\s+/);
+          remote.ahead = Number(aheadStr || 0);
+          remote.behind = Number(behindStr || 0);
+          remote.diverged = remote.ahead > 0 && remote.behind > 0;
+          remote.updateAvailable = remote.behind > 0;
+          try {
+            const upPkg = JSON.parse(runKitGit(['show', '--end-of-options', `${upstreamFullRef}:package.json`]));
+            remote.latestVersion = upPkg.version || null;
+          } catch {
+            remote.latestVersion = null;
+          }
+          remote.checked = true;
+        } catch (e) {
+          remote.error = e.stderr ? e.stderr.toString().trim() : e.message;
+        }
+      }
+    }
+    const ws = selfOnly ? null : projectOnly || flags.workspace ? tryLocateWorkspace(flags) : tryLocateWorkspace(flags);
+    let project = { detected: false };
+    if (ws) {
+      const drift = inspectProjectDrift(ws);
+      project = {
+        detected: true,
+        projectName: ws.config.project_name || path.basename(ws.projectRoot),
+        workspaceRoot: fs.realpathSync(ws.projectRoot),
+        workspaceDir: ws.workspaceDir,
+        mode: ws.config.workspace_mode || 'root',
+        routerVer: drift.routerVer,
+        routerOutdated: drift.routerOutdated,
+        routerMarkersInvalid: drift.routerMarkersInvalid,
+        packDiffCount: drift.packDiffCount,
+        packsOutdated: drift.packsOutdated,
+        skillDiff: drift.skillDiff,
+        skillsOutdated: drift.skillsOutdated,
+        skillTotal: drift.skillTotal,
+        skillCopied: drift.skillCopied,
+        skillLinked: drift.skillLinked,
+        skillConflicts: drift.skillConflicts,
+        skillsTargetError: drift.skillsTargetError,
+        updateAvailable: Boolean(drift.routerOutdated || drift.packDiffCount > 0 || drift.skillDiff > 0),
+      };
+    }
+    console.log(
+      JSON.stringify(
+        {
+          ok: !remote.error,
+          kitVersion: VERSION,
+          kitDir: KIT_DIR,
+          remote,
+          project,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
 
   let kitBehind = 0;
   let kitUpstreamVer = '';
@@ -2247,6 +2438,7 @@ function cmdUpdate(flags) {
             if (force) forwardArgs.push('--force');
             const res = spawnSync(process.execPath, forwardArgs, {
               cwd: process.cwd(),
+              env: process.versions?.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
               stdio: 'inherit',
             });
             process.exit(res.status ?? 1);
@@ -2512,21 +2704,35 @@ function cmdSyncPacks(flags, { overwritePackTemplates = false, fromUpdate = fals
 
 function cmdDoctor(flags) {
   const ws = locateWorkspace(flags);
+  const asJson = Boolean(flags.json);
   let errors = 0;
   let warnings = 0;
+  const errorList = [];
+  const warningList = [];
+  const checks = [];
 
-  const ok = (msg) => console.log(`  ${c('green', '[OK]')}   ${msg}`);
+  const ok = (msg) => {
+    checks.push({ level: 'ok', message: msg });
+    if (!asJson) console.log(`  ${c('green', '[OK]')}   ${msg}`);
+  };
   const warn = (msg) => {
     warnings++;
-    console.log(`  ${c('yellow', '[WARN]')} ${msg}`);
+    warningList.push(msg);
+    checks.push({ level: 'warn', message: msg });
+    if (!asJson) console.log(`  ${c('yellow', '[WARN]')} ${msg}`);
   };
   const err = (msg) => {
     errors++;
-    console.log(`  ${c('red', '[ERR]')}  ${msg}`);
+    errorList.push(msg);
+    checks.push({ level: 'error', message: msg });
+    if (!asJson) console.log(`  ${c('red', '[ERR]')}  ${msg}`);
   };
 
-  console.log(c('bold', `Vibe Doctor — ${ws.config.project_name || path.basename(ws.projectRoot)}`));
-  console.log(c('dim', `Workspace: ${ws.workspaceDir}\n`));
+  const projectName = ws.config.project_name || path.basename(ws.projectRoot);
+  if (!asJson) {
+    console.log(c('bold', `Vibe Doctor — ${projectName}`));
+    console.log(c('dim', `Workspace: ${ws.workspaceDir}\n`));
+  }
 
   for (const rel of ['config.yaml', 'project-map.md', 'glossary.md', 'specs', 'changes']) {
     const p = path.join(ws.workspaceDir, rel);
@@ -2536,36 +2742,46 @@ function cmdDoctor(flags) {
 
   const maxRoot = Number(ws.config.max_root_agents_lines || 150);
   const rootAgentsPath = path.resolve(ws.projectRoot, ws.config.root_agents_path || 'AGENTS.md');
+  let routerLines = 0;
+  let routerVer = null;
+  let routerOutdated = false;
   if (fs.existsSync(rootAgentsPath)) {
     const rootText = fs.readFileSync(rootAgentsPath, 'utf8');
-    const lines = rootText.split(/\r?\n/).length;
-    if (lines <= maxRoot) ok(`Root router line budget: ${lines}/${maxRoot} lines (${ws.config.root_agents_path})`);
-    else warn(`Root router exceeds budget: ${lines}/${maxRoot} lines — compress or push details into domain rules!`);
+    routerLines = rootText.split(/\r?\n/).length;
+    if (routerLines <= maxRoot) ok(`Root router line budget: ${routerLines}/${maxRoot} lines (${ws.config.root_agents_path})`);
+    else warn(`Root router exceeds budget: ${routerLines}/${maxRoot} lines — compress or push details into domain rules!`);
     const verMatch = rootText.match(/<!--\s*vibe-router-version:\s*([^\s>]+)\s*-->/);
-    const routerVer = verMatch ? verMatch[1] : null;
+    routerVer = verMatch ? verMatch[1] : null;
     if (routerVer === VERSION) {
       ok(`Root router template version: v${routerVer}`);
     } else {
+      routerOutdated = true;
       warn(
         `Root router template is outdated (${routerVer || 'legacy'} vs v${VERSION}) — run \`vibe sync-packs --router\` to refresh (preserves custom redlines)`
       );
     }
   } else {
+    routerOutdated = true;
     warn(`Root router file not found: ${ws.config.root_agents_path}`);
   }
 
   const backboneSkills = getProjectBackboneSkills();
   const skillsDir = path.join(ws.projectRoot, '.agents', 'skills');
   let mountedSkillCount = 0;
+  let linkedSkillCount = 0;
   let hasInvalidSkill = false;
   for (const { name } of backboneSkills) {
     const p = path.join(skillsDir, name);
+    const st = lstatOrNull(p);
     if (fs.existsSync(p) && fs.statSync(p).isDirectory() && isRegularFile(path.join(p, 'SKILL.md'))) {
       mountedSkillCount++;
-    } else if (lstatOrNull(p)) {
+      if (st?.isSymbolicLink()) linkedSkillCount++;
+    } else if (st) {
       hasInvalidSkill = true;
     }
   }
+  const skillMountMode =
+    mountedSkillCount === 0 ? 'none' : linkedSkillCount === mountedSkillCount ? 'link' : linkedSkillCount > 0 ? 'mixed' : 'copy';
   if (mountedSkillCount === backboneSkills.length) {
     ok(`Project skills mounted: ${mountedSkillCount}/${backboneSkills.length} (.agents/skills/)`);
   } else {
@@ -2581,15 +2797,18 @@ function cmdDoctor(flags) {
 
   const capIndex = getAvailableCapabilities();
   const packs = getAvailablePacks();
+  const domainReports = [];
   for (const d of domainEntries) {
     const codeAbs = path.resolve(ws.projectRoot, d.path);
-    if (fs.existsSync(codeAbs)) ok(`Domain "${d.alias}" code path exists: ${d.path}`);
+    const codeExists = fs.existsSync(codeAbs);
+    if (codeExists) ok(`Domain "${d.alias}" code path exists: ${d.path}`);
     else err(`Domain "${d.alias}" code path missing: ${d.path}`);
 
+    let rulesLines = 0;
     if (fs.existsSync(d.rulesPath)) {
-      const lines = fs.readFileSync(d.rulesPath, 'utf8').split(/\r?\n/).length;
-      if (lines <= maxDomain) ok(`Domain "${d.alias}" rules budget: ${lines}/${maxDomain} lines`);
-      else warn(`Domain "${d.alias}" rules.md exceeds budget: ${lines}/${maxDomain} lines`);
+      rulesLines = fs.readFileSync(d.rulesPath, 'utf8').split(/\r?\n/).length;
+      if (rulesLines <= maxDomain) ok(`Domain "${d.alias}" rules budget: ${rulesLines}/${maxDomain} lines`);
+      else warn(`Domain "${d.alias}" rules.md exceeds budget: ${rulesLines}/${maxDomain} lines`);
     } else {
       err(`Domain "${d.alias}" missing rules.md`);
     }
@@ -2614,13 +2833,23 @@ function cmdDoctor(flags) {
         warn(`Domain "${d.alias}" has placeholder verify_command "${vc}" — configure a real build/test command in domain.yaml`);
       }
     }
+    domainReports.push({
+      id: d.alias,
+      pack: d.pack,
+      codePath: d.path,
+      codeExists,
+      rulesLines,
+      rulesBudget: maxDomain,
+    });
   }
 
   const changesDir = path.join(ws.workspaceDir, 'changes');
+  let activeChangesCount = 0;
   if (fs.existsSync(changesDir)) {
     const active = fs
       .readdirSync(changesDir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && e.name !== 'archive');
+    activeChangesCount = active.length;
     ok(`Active changes count: ${active.length}`);
     for (const ch of active) {
       const chDir = path.join(changesDir, ch.name);
@@ -2631,7 +2860,41 @@ function cmdDoctor(flags) {
     }
   }
 
-  console.log(`\nSummary: ${errors} error(s), ${warnings} warning(s).`);
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: errors === 0,
+          version: VERSION,
+          projectName,
+          workspaceDir: ws.workspaceDir,
+          workspaceRoot: fs.realpathSync(ws.projectRoot),
+          mode: ws.config.workspace_mode || 'root',
+          router: {
+            path: ws.config.root_agents_path || 'AGENTS.md',
+            lines: routerLines,
+            budget: maxRoot,
+            version: routerVer,
+            outdated: routerOutdated,
+          },
+          skills: {
+            mounted: mountedSkillCount,
+            total: backboneSkills.length,
+            mode: skillMountMode,
+          },
+          domains: domainReports,
+          activeChangesCount,
+          errors: errorList,
+          warnings: warningList,
+          checks,
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    console.log(`\nSummary: ${errors} error(s), ${warnings} warning(s).`);
+  }
   if (errors > 0) process.exit(1);
 }
 
@@ -2779,9 +3042,29 @@ function cmdNew(positional, flags) {
 
 function cmdStatus(flags) {
   const ws = locateWorkspace(flags);
+  const asJson = Boolean(flags.json);
+  const projectName = ws.config.project_name || path.basename(ws.projectRoot);
   const changesRoot = path.join(ws.workspaceDir, 'changes');
   if (!fs.existsSync(changesRoot)) {
-    console.log('No changes directory.');
+    if (asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            version: VERSION,
+            projectName,
+            workspaceDir: ws.workspaceDir,
+            workspaceRoot: fs.realpathSync(ws.projectRoot),
+            mode: ws.config.workspace_mode || 'root',
+            changes: [],
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      console.log('No changes directory.');
+    }
     return;
   }
   const active = fs
@@ -2790,11 +3073,30 @@ function cmdStatus(flags) {
     .sort((a, b) => a.name.localeCompare(b.name));
 
   if (active.length === 0) {
-    console.log(c('dim', 'No active changes. Run `vibe new <slug> --type feat --size M --domains ...` to start one.'));
+    if (asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            version: VERSION,
+            projectName,
+            workspaceDir: ws.workspaceDir,
+            workspaceRoot: fs.realpathSync(ws.projectRoot),
+            mode: ws.config.workspace_mode || 'root',
+            changes: [],
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      console.log(c('dim', 'No active changes. Run `vibe new <slug> --type feat --size M --domains ...` to start one.'));
+    }
     return;
   }
 
-  console.log(c('bold', `Active Changes (${active.length}):\n`));
+  const jsonChanges = [];
+  if (!asJson) console.log(c('bold', `Active Changes (${active.length}):\n`));
   for (const entry of active) {
     const chDir = path.join(changesRoot, entry.name);
     const { type, size, domains, tasksText } = parseChangeMetadata(chDir);
@@ -2815,20 +3117,40 @@ function cmdStatus(flags) {
         if (bm) breaker = bm[1].trim();
       }
     }
+    const breakerNumMatch = breaker.match(/(\d+)\s*\/\s*\d+/);
+    const breakerCount = breakerNumMatch ? Number(breakerNumMatch[1]) : 0;
+
+    const artifactNames = ['proposal', 'contract', 'tasks', 'verify', 'handoff', 'rca', 'benchmark', 'refactor', 'incident', 'spike'];
+    const artifacts = {};
+    let totalTodos = 0;
+    for (const aName of artifactNames) {
+      const aPath = path.join(chDir, `${aName}.md`);
+      if (fs.existsSync(aPath)) {
+        const aTodos = (fs.readFileSync(aPath, 'utf8').match(/<!--\s*TODO/g) || []).length;
+        artifacts[aName] = { exists: true, todos: aTodos, ready: aTodos === 0 };
+        totalTodos += aTodos;
+      }
+    }
 
     const metaSegments = [];
+    let readyToArchive = false;
+    let verifyTodos = -1;
     if (type === 'spike') {
       const spikePath = path.join(chDir, 'spike.md');
       const todos = fs.existsSync(spikePath) ? (fs.readFileSync(spikePath, 'utf8').match(/<!--\s*TODO/g) || []).length : -1;
+      readyToArchive = todos === 0;
       const st = todos === -1 ? c('red', 'missing') : todos === 0 ? c('green', 'READY -> ADR') : c('yellow', `${todos} TODO`);
       metaSegments.push(`spike: ${st}`);
     } else {
       if (total > 0) metaSegments.push(`tasks: ${done}/${total}`);
+      let debtOk = true;
+      let scenarioOk = true;
       if (type === 'hotfix') {
         const incPath = path.join(chDir, 'incident.md');
         if (fs.existsSync(incPath)) {
           const incText = fs.readFileSync(incPath, 'utf8');
           const debt = countTasks(incText);
+          debtOk = debt.total === 0 || debt.done === debt.total;
           metaSegments.push(`24h-debt: ${debt.done}/${debt.total}`);
         }
       } else if (CHANGE_TYPES[type]?.scenarioFile) {
@@ -2836,15 +3158,17 @@ function cmdStatus(flags) {
         const sfPath = path.join(chDir, sf);
         if (fs.existsSync(sfPath)) {
           const sfTodos = (fs.readFileSync(sfPath, 'utf8').match(/<!--\s*TODO/g) || []).length;
+          scenarioOk = sfTodos === 0;
           metaSegments.push(`${sf.replace('.md', '')}: ${sfTodos === 0 ? c('green', 'READY') : c('yellow', `${sfTodos} TODO`)}`);
         }
       }
       if (stage !== '-') metaSegments.push(`stage: ${stage}`);
       if (breaker !== '-') metaSegments.push(`breaker: ${breaker}`);
       const verifyPath = path.join(chDir, 'verify.md');
-      const verifyTodos = fs.existsSync(verifyPath)
+      verifyTodos = fs.existsSync(verifyPath)
         ? (fs.readFileSync(verifyPath, 'utf8').match(/<!--\s*TODO/g) || []).length
         : -1;
+      readyToArchive = verifyTodos === 0 && (total === 0 || done === total) && debtOk && scenarioOk;
       const verifyStatus =
         verifyTodos === -1
           ? c('red', 'missing')
@@ -2854,8 +3178,43 @@ function cmdStatus(flags) {
       metaSegments.push(`verify: ${verifyStatus}`);
     }
 
-    console.log(`  ${c('cyan', entry.name)}  [${type}/${size}]  domains: ${domains.join(',') || '-'}`);
-    console.log(`    ${metaSegments.join('  |  ')}`);
+    if (asJson) {
+      jsonChanges.push({
+        id: entry.name,
+        type,
+        size,
+        stage,
+        breaker,
+        breakerCount,
+        domains,
+        tasks: { done, total },
+        artifacts,
+        todosRemaining: totalTodos,
+        verifyTodos,
+        readyToArchive,
+      });
+    } else {
+      console.log(`  ${c('cyan', entry.name)}  [${type}/${size}]  domains: ${domains.join(',') || '-'}`);
+      console.log(`    ${metaSegments.join('  |  ')}`);
+    }
+  }
+
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          version: VERSION,
+          projectName,
+          workspaceDir: ws.workspaceDir,
+          workspaceRoot: fs.realpathSync(ws.projectRoot),
+          mode: ws.config.workspace_mode || 'root',
+          changes: jsonChanges,
+        },
+        null,
+        2
+      )
+    );
   }
 }
 
@@ -3216,6 +3575,55 @@ function cmdDiffCheck(positional, flags) {
     }
   }
 
+  const asJson = Boolean(flags.json);
+  const ok = secretHits.length === 0 && violations.length === 0 && outOfScope.length === 0;
+  if (asJson) {
+    const errors = [
+      ...secretHits.map((s) => ({ code: 'SECRET_LEAK', file: s.file, line: s.line, message: `${s.file}:${s.line} (${s.label})` })),
+      ...violations.map((v) => ({ code: 'DO_NOT_TOUCH', file: v.file, message: `${v.file} (matched: ${v.pattern})` })),
+      ...outOfScope.map((f) => ({
+        code: type === 'spike' ? 'SPIKE_PROD_EDIT' : 'OUT_OF_SCOPE',
+        file: f,
+        message: type === 'spike' ? `Spike modified production file: ${f}` : `Out of Allowed Scope: ${f}`,
+      })),
+    ];
+    const warnings = [
+      ...linterTamperHits.map((f) => ({ code: 'LINTER_TAMPER', file: f, message: `Linter/compiler config modified: ${f}` })),
+      ...highRiskHits.map((h) => ({
+        code: 'HIGH_RISK_PATH',
+        file: h.file,
+        domain: h.domain,
+        message: `${h.file} (${h.domain}: ${h.pattern})`,
+      })),
+    ];
+    console.log(
+      JSON.stringify(
+        {
+          ok,
+          changeId: id,
+          type,
+          base: flags.base || null,
+          allowed,
+          doNotTouch,
+          changedFiles: businessModified,
+          okFiles,
+          errors,
+          warnings,
+          secretHits,
+          violations,
+          outOfScope,
+          linterTamperHits,
+          highRiskHits,
+          summary: { errors: errors.length, warnings: warnings.length },
+        },
+        null,
+        2
+      )
+    );
+    if (!ok) process.exit(1);
+    return;
+  }
+
   console.log(c('bold', `Diff Boundary & Guardrail Check — ${id} [${type}]`));
   console.log(`  Allowed Scope: ${type === 'spike' ? '(NONE — spike is explore-only, no prod edits!)' : allowed.join(', ') || '(unrestricted)'}`);
   console.log(`  Do-Not-Touch:  ${doNotTouch.join(', ') || '(none)'}`);
@@ -3245,11 +3653,11 @@ function cmdDiffCheck(positional, flags) {
     console.log(c('yellow', `  [WARN] High-Risk Path Hits (must mark [!] in verify.md for human review):`));
     for (const h of highRiskHits) console.log(`    - ${h.file}  (${h.domain}: ${h.pattern})`);
   }
-  if (secretHits.length === 0 && violations.length === 0 && outOfScope.length === 0) {
+  if (ok) {
     console.log(c('green', `  [PASS] All ${okFiles.length} modified business file(s) passed scope & secret-leak guardrails.`));
   }
 
-  if (secretHits.length > 0 || violations.length > 0 || outOfScope.length > 0) {
+  if (!ok) {
     process.exit(1);
   }
 }
@@ -3585,14 +3993,39 @@ function cmdHook(positional, flags) {
       }
     }
     ensureDir(path.dirname(hookPath));
-    const nodeQ = shellSingleQuote(process.execPath);
+    const isElectron = Boolean(process.versions && process.versions.electron) || process.env.VIBE_FORCE_ELECTRON_HOOK === '1';
+    let hookNodeExec = process.execPath;
+    let hookElectronPrefix = '';
+    if (isElectron) {
+      let standaloneNode = null;
+      const execReal = (() => { try { return fs.realpathSync(process.execPath); } catch { return process.execPath; } })();
+      for (const dir of String(process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+        const cand = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+        try {
+          fs.accessSync(cand, fs.constants.X_OK);
+          const candReal = fs.realpathSync(cand);
+          if (candReal !== execReal) {
+            standaloneNode = cand;
+            break;
+          }
+        } catch {
+          // try next PATH entry
+        }
+      }
+      if (standaloneNode) {
+        hookNodeExec = standaloneNode;
+      } else {
+        hookElectronPrefix = 'ELECTRON_RUN_AS_NODE=1 ';
+      }
+    }
+    const nodeQ = shellSingleQuote(hookNodeExec);
     const binQ = shellSingleQuote(__filename);
     const missingExit = strict ? 'exit 1' : 'exit 0';
     const script = [
       '#!/usr/bin/env sh',
       HOOK_MARKER,
       `if [ -x ${nodeQ} ] && [ -f ${binQ} ]; then`,
-      `  ${nodeQ} ${binQ} hook run-pre-commit${strictArg}${wsArg}`,
+      `  ${hookElectronPrefix}${nodeQ} ${binQ} hook run-pre-commit${strictArg}${wsArg}`,
       'elif command -v vibe >/dev/null 2>&1; then',
       `  vibe hook run-pre-commit${strictArg}${wsArg}`,
       'else',
